@@ -38,6 +38,12 @@ The goldens are pinned on an Apple M1: Metal's float maths belongs to the
 GPU it runs on, so another Mac may differ in the last bit. `--bless` is an
 owner decision, as for graph_parity: render a known reel, PSNR it against
 the previous render and look at stills first.
+
+Off macOS there is no render_gpu: ffmpeg renders each case, as the delivery
+does there, and its pixels belong to its build (SIMD paths, the x264 that
+encoded the fixture). There the goldens pin what holds across builds -- the
+frame count, the size and the colour tags -- and the run reports how many
+frames are also identical.
 """
 import argparse
 import hashlib
@@ -54,7 +60,7 @@ import graph_parity as GP  # noqa: E402  (also puts pipeline/ on the path)
 import generate as G  # noqa: E402
 import render_bars as RB  # noqa: E402
 import render_text as RT  # noqa: E402
-from render_common import FFMPEG, GPU_BIN  # noqa: E402
+from render_common import FFMPEG, GPU, GPU_BIN  # noqa: E402
 
 WINDOW = 9.0
 ENGLISH = ["There has certainly come to you a Messenger",
@@ -206,20 +212,39 @@ def render_frames(fc, argv, tmp):
     return size, frame_md5s(raw, size), tags
 
 
-def ffmpeg_frames(fc, argv, size, tmp):
-    """-> ([md5 per frame], colour tags) of ffmpeg's own render of [vout]:
-    the frames the delivery encode reads, its last frame's tags."""
+def ffmpeg_frames(fc, argv, tmp):
+    """-> (size "WxH", [md5 per frame], colour tags) of ffmpeg's own render
+    of [vout]: the frames the delivery encode reads, its last frame's tags."""
     raw = os.path.join(tmp, "ffmpeg.yuv")
     r = subprocess.run([FFMPEG, "-v", "info", "-y"] + argv + [
         "-filter_complex", fc + ";[vout]showinfo[shown]", "-map", "[shown]",
         "-t", "%.3f" % WINDOW, "-f", "rawvideo", raw],
         check=True, capture_output=True, text=True)
-    last = [ln for ln in r.stderr.splitlines() if "color_range:" in ln][-1]
+    log = r.stderr.splitlines()
+    size = [ln for ln in log if "] n:" in ln][-1].split(" s:")[1].split()[0]
+    last = [ln for ln in log if "color_range:" in ln][-1]
     names = dict(kv.split(":") for kv in last.split("] ")[1].split())
     tags = {k: TAG_CODES[k][names[n]] for k, n in
             [("color_range", "color_range"), ("colorspace", "color_space"),
              ("color_primaries", "color_primaries"), ("color_trc", "color_trc")]}
-    return frame_md5s(raw, size), tags
+    return size, frame_md5s(raw, size), tags
+
+
+def shape(name, fc, args, tmp):
+    """Off macOS: ffmpeg's render of the case against its golden's frame
+    count, size and colour tags."""
+    head, want = read_golden(golden(name))
+    size, md5s, tags = ffmpeg_frames(fc, args, tmp)
+    got = (len(md5s), size, tags)
+    pinned = (len(want), head["size"], head.get("tags", tags))
+    same = sum(a == b for a, b in zip(md5s, want))
+    if got == pinned:
+        print("OK    %s: %d frames %s, tags %s; %d identical to the M1's"
+              % ((name,) + got + (same,)))
+        return True
+    print("FAIL  %s: %d frames %s, tags %s; golden %d frames %s, tags %s"
+          % ((name,) + got + pinned), file=sys.stderr)
+    return False
 
 
 def golden(name):
@@ -247,19 +272,24 @@ def main(argv=None):
     for n in a.bless or []:
         if n not in names:
             sys.exit("unknown case %s (cases: %s)" % (n, ", ".join(names)))
-    if not os.access(GPU_BIN, os.X_OK):
+    if not GPU and (a.ffmpeg or a.bless is not None):
+        sys.exit("--ffmpeg and --bless check render_gpu: macOS only")
+    if GPU and not os.access(GPU_BIN, os.X_OK):
         sys.exit("tools/render_gpu missing: run ./install.sh")
     ok = True
     with tempfile.TemporaryDirectory(prefix="gpu-parity-") as tmp:
         for name, tags_key, build in CASES:
             src = source(tmp, tags_key)
             fc, args, media = build(src, tmp)
+            if not GPU:
+                ok = shape(name, fc, args, tmp) and ok
+                continue
             inputs = {"source": sha(src)}
             inputs.update({k: sha(p) for k, p in media.items()})
             size, md5s, tags = render_frames(fc, args, tmp)
             path, rel = golden(name), os.path.relpath(golden(name), GP.ROOT)
             if a.ffmpeg:
-                want, want_tags = ffmpeg_frames(fc, args, size, tmp)
+                _, want, want_tags = ffmpeg_frames(fc, args, tmp)
                 head = {"size": size, "inputs": inputs, "tags": want_tags}
                 rel = "ffmpeg's render"
             elif a.bless is not None and (not a.bless or name in a.bless):

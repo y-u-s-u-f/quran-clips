@@ -1,8 +1,8 @@
 """pipeline/generate.py -- reel config YAML -> rendered reel.
 
-    tools/render-venv/bin/python pipeline/generate.py sources/<id>/<reel>.yaml
-    tools/render-venv/bin/python pipeline/generate.py --print-schema
-    tools/render-venv/bin/python pipeline/generate.py <reel>.yaml --verify-only
+    python3 pipeline/generate.py sources/<id>/<reel>.yaml
+    python3 pipeline/generate.py --print-schema
+    python3 pipeline/generate.py <reel>.yaml --verify-only
 
 This file owns everything the styles share: config validation, verse
 resolution, aligning the Whisper word timings against the known-correct
@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -73,6 +74,29 @@ def envvar(name, default=None):
                 if v:
                     return v
     return default
+
+
+def venv_python(name):
+    """tools/<name>-venv's interpreter: bin/python, or Scripts/python.exe on
+    Windows -- whichever exists, else this platform's."""
+    venv = os.path.join(ROOT, "tools", name + "-venv")
+    paths = [os.path.join(venv, "bin", "python"),
+             os.path.join(venv, "Scripts", "python.exe")]
+    return next((p for p in paths if os.path.exists(p)),
+                paths[os.name == "nt"])
+
+
+def use_venv(name):
+    """Re-run this script under tools/<name>-venv unless it runs there
+    already, so every stage starts from any python3. Without the venv it
+    stays here, where the import that needs it says so."""
+    py = venv_python(name)
+    if not os.path.exists(py) or os.path.samefile(
+            sys.prefix, os.path.dirname(os.path.dirname(py))):
+        return
+    if os.name == "nt":  # no exec on Windows: the child's exit is ours
+        sys.exit(subprocess.run([py] + sys.argv).returncode)
+    os.execv(py, [py] + sys.argv)
 
 
 # The one resolution every render-side script uses: the renderers, fx.py,
@@ -964,7 +988,8 @@ def load_config(path):
     try:
         import yaml
     except ImportError:
-        sys.exit("PyYAML not available -- run with tools/render-venv/bin/python")
+        sys.exit("PyYAML not available -- run install.py, which builds "
+                 "tools/render-venv")
     raw = yaml.safe_load(open(path, encoding="utf-8"))
     if not isinstance(raw, dict):
         raise SystemExit("config %s is not a YAML mapping" % path)
@@ -1104,7 +1129,8 @@ def resolve_paths(cfg, config_path, output_override=None):
     cfg["output"] = os.path.abspath(
         output_override or cfg["output"]
         or os.path.join(ROOT, "reels", stem + ".mp4"))
-    cfg["tmp_dir"] = os.path.join("/tmp", "quran-pipeline", stem)
+    cfg["tmp_dir"] = os.path.join(tempfile.gettempdir(), "quran-pipeline",
+                                  stem)
     return cfg
 
 
@@ -1270,4 +1296,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    use_venv("render")
     sys.exit(main())

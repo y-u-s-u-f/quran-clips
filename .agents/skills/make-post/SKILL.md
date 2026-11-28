@@ -6,7 +6,7 @@ description: >-
 
 # make-post — make a reel
 
-Run the steps, author the YAML, fix what the output tells you. From repo root. Unfamiliar machine: `./install.sh --check` first.
+Run the steps, author the YAML, fix what the output tells you. From repo root. Unfamiliar machine: `python3 install.py --check` first.
 
 ## Steps
 
@@ -15,11 +15,11 @@ python3 pipeline/fetch.py <url-or-path> [--name SLUG] [--proxy] [--timestamps A-
 python3 pipeline/transcribe.py sources/<id>        # span finder + ibtidāʾ repair
 python3 pipeline/quran.py --search "<arabic>"     # -> surah:ayah
 # write sources/<id>/<reel>.yaml   (see Config)
-tools/align-venv/bin/python  pipeline/align.py    sources/<id>/<reel>.yaml   # several configs: one model load
-tools/render-venv/bin/python pipeline/crop.py     sources/<id>/<reel>.yaml --write --annotate /tmp/<reel>-crop.png
-tools/render-venv/bin/python pipeline/generate.py sources/<id>/<reel>.yaml [--vertical]
+python3 pipeline/align.py    sources/<id>/<reel>.yaml   # several configs: one model load
+python3 pipeline/crop.py     sources/<id>/<reel>.yaml --write --annotate /tmp/<reel>-crop.png
+python3 pipeline/generate.py sources/<id>/<reel>.yaml [--vertical]
 ffmpeg -v error -i reels/<reel>.mp4 -f null -     # decode gate, always
-tools/render-venv/bin/python pipeline/before_after.py sources/<id>/<reel>.yaml   # ONLY if asked: "before/after"
+python3 pipeline/before_after.py sources/<id>/<reel>.yaml   # ONLY if asked: "before/after"
 python3 pipeline/publish.py reels/<reel>.mp4      # ONLY if asked
 ```
 
@@ -60,7 +60,7 @@ Requirements:
 - **No Arabic typed by you, anywhere.** `n_words` slices the mushaf. Count with:
 
   ```
-  tools/render-venv/bin/python -c "import sys; sys.path.insert(0,'pipeline'); import generate; \
+  python3 -c "import sys; sys.path.insert(0,'pipeline'); import generate; \
     w=generate.spoken_words(generate.fetch_verses(57,16,16)); \
     print(len(w)); [print(i,x) for i,x in enumerate(w)]"
   ```
@@ -71,7 +71,7 @@ Requirements:
 - `suppress:` anything that is not recitation.
 - Hand-write `crop:`/`x_offset:`/`face_bottom:` only if crop.py refused.
 
-Per style: `vertical` (1080×1920) needs `crop:` + `face_bottom:` — generate refuses a landscape source without a crop rather than centre-crop him blind. `horizontal` and `bars` (1920×1080) need `x_offset:`. `--vertical` letterboxes a 1920×1080 style onto 1080×1920 in the same encode, shrinking the picture to a third of the frame (`pipeline/README.md`); native `vertical` avoids that trade. `horizontal --vertical` and `bars --vertical` compose their look at that 1080×608 size, cheaper than the landscape render. `generate.py --verify-only` prints the verification block and stops — use it to check a split before paying a render. Every style renders on the GPU (`tools/render_gpu`, built by `./install.sh`); "tools/render_gpu missing" or "older than" means re-run `./install.sh`. There is no other renderer: rendering needs macOS with Metal.
+Per style: `vertical` (1080×1920) needs `crop:` + `face_bottom:` — generate refuses a landscape source without a crop rather than centre-crop him blind. `horizontal` and `bars` (1920×1080) need `x_offset:`. `--vertical` letterboxes a 1920×1080 style onto 1080×1920 in the same encode, shrinking the picture to a third of the frame (`pipeline/README.md`); native `vertical` avoids that trade. `horizontal --vertical` and `bars --vertical` compose their look at that 1080×608 size, cheaper than the landscape render. `generate.py --verify-only` prints the verification block and stops — use it to check a split before paying a render. On macOS every style renders on the GPU (`tools/render_gpu`, built by `install.py`); "tools/render_gpu missing" or "older than" means re-run `python3 install.py`. Linux and Windows render the same graph through ffmpeg.
 
 ## Verify English against BOTH translations
 
@@ -98,7 +98,7 @@ Per style: `vertical` (1080×1920) needs `crop:` + `face_bottom:` — generate r
 ## Rules
 
 - No model-typed Arabic — it comes from `quran.py` only.
-- Never pip-install into a venv; `./install.sh` only.
+- Never pip-install into a venv; `install.py` only.
 - Trust fetch's stub gate; don't bypass it.
 - Decode-check before calling a render done.
 - Do not `open` artefacts; report the path.

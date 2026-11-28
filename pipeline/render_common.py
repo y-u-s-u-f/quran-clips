@@ -3,15 +3,16 @@
 The look lives in the renderer that owns it (invariant 4): fonts, colours,
 pill geometry and every measured constant behind them stay in render_text.py
 and render_bars.py. This is the other half -- the FILE every style hands to
-publish.py (1080p30 H.264 from VideoToolbox, AAC 192k, two-pass loudnorm to
--14 LUFS, one pair of head and tail fades) and the plumbing both of them
-build with: the source reframe, the ink helpers.
+publish.py (1080p30 H.264 from VideoToolbox on macOS, libx264 elsewhere, AAC
+192k, two-pass loudnorm to -14 LUFS, one pair of head and tail fades) and the
+plumbing both of them build with: the source reframe, the ink helpers.
 
 Imported by render_text.py, render_bars.py and fx.py; not a standalone CLI.
 """
 import json
 import os
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw
@@ -26,7 +27,9 @@ AUDIO = {"lufs": -14.0, "tp": -1.0, "lra": 11.0, "bitrate": "192k"}
 
 # Every style's graph is the input spec of tools/render_gpu
 # (pipeline/gpu/render_gpu.swift), which renders it on Metal;
-# tests/gpu_parity.py pins its frames.
+# tests/gpu_parity.py pins its frames. Metal and VideoToolbox are macOS-only:
+# elsewhere ffmpeg runs the same graph, the code render_gpu ports.
+GPU = sys.platform == "darwin"
 _HERE = os.path.dirname(os.path.abspath(__file__))
 GPU_SRC = os.path.join(_HERE, "gpu", "render_gpu.swift")
 GPU_BIN = os.path.join(os.path.dirname(_HERE), "tools", "render_gpu")
@@ -50,6 +53,19 @@ GPU_BIN = os.path.join(os.path.dirname(_HERE), "tools", "render_gpu")
 # The text styles are mostly static, and VideoToolbox spends its bits on them
 # less well than x264: matching x264 there costs 25-75% more file.
 VT_QUALITY = {"bars": 0.68, "vertical": 0.76, "horizontal": 0.76}
+# The picture off macOS, at the quality VT_QUALITY is matched to: `faster`
+# holds 46+ dB PSNR against a lossless render of the same graph on all three
+# hujurat styles.
+X264 = ["-c:v", "libx264", "-crf", "18", "-preset", "faster"]
+# ffmpeg's per-input packet queue defaults to 8. Both styles feed ONE
+# filtergraph from many inputs (source + a looped PNG per caption layer +
+# plates/maps), and past roughly a dozen the graph DEADLOCKS: one input's
+# queue fills, blocking the demuxer in tq_send, while the filter and encoder
+# threads sit in tq_receive on a DIFFERENT input -- 0% CPU forever, no moov
+# atom. Costs memory only; changes no output byte. ffmpeg 9.1 has no input
+# queue option and renders a 21-input bars graph and a 17-input text graph
+# without one, so only a build that takes the option gets it.
+THREAD_QUEUE_SIZE = 4096
 # Frames between IDR frames, 5s at 30fps (VideoToolbox's own default puts
 # one every ~28 frames). Same quality, same PSNR to 0.06 dB, smaller files:
 # hujurat-4-5 horizontal 12.42 -> 10.37 MB, --vertical 6.16 -> 5.02,
@@ -59,8 +75,8 @@ VT_QUALITY = {"bars": 0.68, "vertical": 0.76, "horizontal": 0.76}
 # was 23-33% under H.264's default-GOP files on the full-canvas text reels,
 # but only 0-18% under these (bars and horizontal --vertical: none), for a
 # codec change -- and an HEVC GOP that may be open -- Meta's ingest would
-# have to take on trust. H.264 stays.
-VT_GOP = 150
+# have to take on trust. H.264 stays. libx264 takes the same GOP.
+GOP = 150
 
 # `--vertical` delivery: a landscape picture PORTRAIT_W wide on a 1080x1920
 # canvas, black above and below. PORTRAIT_PAD is appended inside the style's
@@ -198,9 +214,11 @@ def start_audio(src, dur, tmp):
 # ---------------------------------------------------------------------------
 
 def require_gpu():
-    """A missing or stale tools/render_gpu is an install problem, never a
-    fallback. generate.run_config asks before it pays for any media work;
-    encode asks again for a caller that comes straight to it."""
+    """On macOS a missing or stale tools/render_gpu is an install problem,
+    never a fallback. generate.run_config asks before it pays for any media
+    work; encode asks again for a caller that comes straight to it."""
+    if not GPU:
+        return
     if not os.access(GPU_BIN, os.X_OK):
         raise SystemExit("tools/render_gpu missing: run ./install.sh")
     if os.path.getmtime(GPU_SRC) > os.path.getmtime(GPU_BIN):
@@ -211,14 +229,37 @@ def require_gpu():
 def encode(in_argv, filter_complex, dur, out, meta, tmp, style, audio):
     """The style's finished graph out to `out`: `in_argv` is the input list
     its build_graph returned, and the graph ends on [vout]. tools/render_gpu
-    renders it to a picture-only VideoToolbox H.264, then `mux` adds
-    `audio` (start_audio's future), the colour tags and the mp4 tags."""
+    renders it to a picture-only VideoToolbox H.264 on macOS, ffmpeg to
+    libx264 elsewhere, then `mux` adds `audio` (start_audio's future), the
+    colour tags and the mp4 tags."""
     require_gpu()
+    if not GPU:
+        video = os.path.join(tmp, "video.mp4")
+        graph = os.path.join(tmp, "graph.txt")
+        # from a file: a long reel's graph overruns Windows' 32K command line
+        with open(graph, "w") as f:
+            f.write(filter_complex)
+        queue = ["-thread_queue_size", str(THREAD_QUEUE_SIZE)]
+        if subprocess.run([FFMPEG, "-v", "quiet"] + queue + [
+                "-f", "lavfi", "-i", "nullsrc", "-frames:v", "1", "-f",
+                "null", "-"]).returncode:
+            queue = []
+        argv = []
+        for a in in_argv:
+            argv += queue + [a] if a == "-i" else [a]
+        cmd = ([FFMPEG, "-y", "-v", "error", "-stats"] + argv
+               + ["-/filter_complex", graph, "-map", "[vout]",
+                  "-t", "%.3f" % dur, "-r", str(FPS)] + X264
+               + ["-g", str(GOP), "-pix_fmt", "yuv420p", video])
+        if subprocess.run(cmd).returncode:
+            raise SystemExit("ffmpeg render failed")
+        # libx264 writes the colour tags itself
+        return mux(video, audio.result(), dur, out, meta, None)
     plan_path = os.path.join(tmp, "gpu-plan.json")
     video = os.path.join(tmp, "gpu-video.mov")
     with open(plan_path, "w") as f:
         json.dump({"in_argv": in_argv, "fc": filter_complex, "dur": dur,
-                   "vt_quality": VT_QUALITY[style], "vt_gop": VT_GOP}, f)
+                   "vt_quality": VT_QUALITY[style], "vt_gop": GOP}, f)
     p = subprocess.run([GPU_BIN, plan_path, video], stdout=subprocess.PIPE,
                        text=True)
     if p.returncode != 0:
@@ -229,7 +270,8 @@ def encode(in_argv, filter_complex, dur, out, meta, tmp, style, audio):
 def mux(video, audio, dur, out, meta, tags):
     """The delivered file: both streams copied. `meta` ({title, comment,
     artist}) is written here: publish.py captions a reel from these tags
-    alone. VideoToolbox writes no VUI, so `tags` (render_gpu's report of the
+    alone. `tags` is None for a libx264 picture, whose SPS carries them.
+    VideoToolbox writes no VUI, so `tags` (render_gpu's report of the
     last frame) go into the SPS as libx264 tagged the same frames: video_format
     5, the range flag, the colour description, the sample aspect ratio. With
     heat on, bars' matrix is unspecified: the heat maps' untagged one wins
@@ -238,18 +280,20 @@ def mux(video, audio, dur, out, meta, tags):
     The same tags go to the muxer too, which writes them as the mp4's colr
     box (the bsf's are not seen by it) when none of the three is unspecified,
     movenc's rule for an x264 delivery too: the bitstream is unchanged."""
-    vui = ("h264_metadata=video_format=5:video_full_range_flag=%d:"
-           "colour_primaries=%d:transfer_characteristics=%d:"
-           "matrix_coefficients=%d:sample_aspect_ratio=%d/%d"
-           % ((tags["color_range"] == 1, tags["color_primaries"],
-               tags["color_trc"], tags["colorspace"]) + tuple(tags["sar"])))
     cmd = [FFMPEG, "-y", "-v", "error", "-i", video, "-i", audio,
-           "-map", "0:v", "-map", "1:a", "-t", "%.3f" % dur, "-c", "copy",
-           "-bsf:v", vui,
-           "-color_range", "pc" if tags["color_range"] == 1 else "tv",
-           "-color_primaries", str(tags["color_primaries"]),
-           "-color_trc", str(tags["color_trc"]),
-           "-colorspace", str(tags["colorspace"])]
+           "-map", "0:v", "-map", "1:a", "-t", "%.3f" % dur, "-c", "copy"]
+    if tags:
+        vui = ("h264_metadata=video_format=5:video_full_range_flag=%d:"
+               "colour_primaries=%d:transfer_characteristics=%d:"
+               "matrix_coefficients=%d:sample_aspect_ratio=%d/%d"
+               % ((tags["color_range"] == 1, tags["color_primaries"],
+                   tags["color_trc"], tags["colorspace"])
+                  + tuple(tags["sar"])))
+        cmd += ["-bsf:v", vui,
+                "-color_range", "pc" if tags["color_range"] == 1 else "tv",
+                "-color_primaries", str(tags["color_primaries"]),
+                "-color_trc", str(tags["color_trc"]),
+                "-colorspace", str(tags["colorspace"])]
     for k, v in (meta or {}).items():
         cmd += ["-metadata", "%s=%s" % (k, v)]
     if subprocess.run(cmd + ["-movflags", "+faststart", out]).returncode:

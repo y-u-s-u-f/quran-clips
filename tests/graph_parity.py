@@ -57,7 +57,8 @@ sys.path.insert(0, os.path.join(ROOT, "pipeline"))
 try:
     import yaml
 except ImportError:
-    sys.exit("PyYAML not available -- run with tools/render-venv/bin/python")
+    sys.exit("PyYAML not available -- run under tools/render-venv "
+             "(install.py builds it)")
 
 import render_bars as RB  # noqa: E402
 

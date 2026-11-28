@@ -22,7 +22,9 @@ no-`trim:` config also runs --verify-only, whose verification block must be
 the full render's.
 
 Nothing is golden here, so nothing is blessed: a failure is render_gpu
-leaving ffmpeg's arithmetic.
+leaving ffmpeg's arithmetic. On macOS the H.264 MKV renders once more on
+the ffmpeg path every other system renders on; off macOS only the end-to-end
+runs exist, all on that path.
 """
 import contextlib
 import io
@@ -40,7 +42,7 @@ sys.path.insert(0, HERE)
 import gpu_parity as P  # noqa: E402  (also puts pipeline/ on the path)
 import generate as G  # noqa: E402
 from generate import FFMPEG, FFPROBE  # noqa: E402
-from render_common import GPU_BIN  # noqa: E402
+import render_common as RC  # noqa: E402
 
 BT709 = ["-colorspace", "bt709", "-color_primaries", "bt709",
          "-color_trc", "bt709", "-color_range", "tv"]
@@ -204,8 +206,13 @@ def e2e(tmp):
             config_path))
         return cfg
     G.resolve_paths = paths
+    gpu = RC.GPU
+    cases = [e + (gpu,) for e in E2E]
+    if gpu:
+        cases.append(("h264-mkv-ffmpeg",) + E2E[0][1:] + (False,))
     try:
-        for name, file, video, vf in E2E:
+        for name, file, video, vf, on in cases:
+            RC.GPU = on
             src = make(tmp, file, "1280x720", video, dur=E2E_DUR, vf=vf)
             cfg = os.path.join(tmp, name + ".yaml")
             out = os.path.join(tmp, name + "-out.mp4")
@@ -246,6 +253,7 @@ def e2e(tmp):
                          if proxy is not None else ""))
     finally:
         G.resolve_paths = resolve
+        RC.GPU = gpu
     return ok
 
 
@@ -255,12 +263,14 @@ def main(argv=None):
     if only - known:
         sys.exit("unknown case(s) %s (cases: %s)"
                  % (", ".join(sorted(only - known)), ", ".join(sorted(known))))
-    if not os.access(GPU_BIN, os.X_OK):
+    if RC.GPU and not os.access(RC.GPU_BIN, os.X_OK):
         sys.exit("tools/render_gpu missing: run ./install.sh")
+    if not RC.GPU:
+        print("SKIP  render_gpu cases: render_gpu is macOS-only")
     ok = True
     with tempfile.TemporaryDirectory(prefix="input-parity-") as tmp:
         G.TRIM_CACHE = os.path.join(tmp, "trim")
-        for name, fixture, build in CASES:
+        for name, fixture, build in CASES if RC.GPU else []:
             if only and name not in only:
                 continue
             src = fixture(tmp)
@@ -272,10 +282,10 @@ def main(argv=None):
                 print("FAIL  %s: render_gpu: %s" % (name, e.stderr.strip()),
                       file=sys.stderr)
                 continue
-            want, want_tags = P.ffmpeg_frames(fc, args, size, tmp)
+            want_size, want, want_tags = P.ffmpeg_frames(fc, args, tmp)
             bad = [i for i in range(max(len(want), len(md5s)))
                    if i >= len(want) or i >= len(md5s) or want[i] != md5s[i]]
-            if not bad and tags == want_tags:
+            if not bad and tags == want_tags and size == want_size:
                 print("OK    %s: %d frames %s, every frame identical, tags %s"
                       % (name, len(md5s), size, tags))
                 continue

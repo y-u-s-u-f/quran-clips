@@ -1,6 +1,6 @@
 """pipeline/crop.py -- solve a reel's framing at authoring time.
 
-    tools/render-venv/bin/python pipeline/crop.py sources/<id>/<reel>.yaml
+    python3 pipeline/crop.py sources/<id>/<reel>.yaml
         [--frames 4] [--annotate out.png] [--write] [--force]
 
 Samples frames from the reel's trim window, asks a vision model (any
@@ -497,4 +497,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    generate.use_venv("render")
     main()
