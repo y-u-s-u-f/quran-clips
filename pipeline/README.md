@@ -32,7 +32,7 @@ tests/          graph_parity.py (bars goldens), gpu_parity.py (render_gpu's
 
 ## Config
 
-`tools/render-venv/bin/python pipeline/generate.py --print-schema` is the schema; the make-post skill has an annotated example. Rules: Uthmani by word index (no model-typed Arabic); unknown key = error, inside `groups`/`nudge` entries too; group sums must partition the span. `--verify-only` prints the verification block (every card vs Saheeh + Taqi) and stops — a split check costs seconds instead of a render.
+`python3 pipeline/generate.py --print-schema` is the schema; the make-post skill has an annotated example. Rules: Uthmani by word index (no model-typed Arabic); unknown key = error, inside `groups`/`nudge` entries too; group sums must partition the span. `--verify-only` prints the verification block (every card vs Saheeh + Taqi) and stops — a split check costs seconds instead of a render.
 
 ## Stages
 
@@ -50,7 +50,7 @@ All 30fps and fixed-size; a weak source is upscaled, never delivered small.
 - **`horizontal`** — 1920×1080, the SAME renderer and the same look; block centred vertically, column opposite him (`x_offset`).
 - **`bars`** — 1920×1080, Thuluth on pills (213pt / 96px / 0.45 W ink), wipe then sequential crossfades, FX (`fx.py`), with the warm picture grade off by default for natural skin tones. Never burns a signature. Golden: `tests/graph_parity.py`. `fx: {heat: false}` for timing previews.
 
-Every style renders on `tools/render_gpu` (macOS + Metal only), which runs the style's own ffmpeg filtergraph string as its input spec, an exact port of each filter, and encodes VideoToolbox H.264 at `render_common.VT_QUALITY`, keyed by style. ffmpeg renders no frame; `tests/gpu_parity.py` pins the frames. render_gpu never reads the source itself: `generate.trim_media` re-encodes it to an 8-bit H.264 mp4 first, the whole of it when the config has no `trim:`, so any source fetch takes (MKV, WebM, VP9, AV1, 10-bit HDR) renders.
+On macOS every style renders on `tools/render_gpu` (Metal), which runs the style's own ffmpeg filtergraph string as its input spec, an exact port of each filter, and encodes VideoToolbox H.264 at `render_common.VT_QUALITY`, keyed by style; `tests/gpu_parity.py` pins the frames. Elsewhere ffmpeg runs the same graph and encodes libx264 at crf 18 / `faster` (`render_common.X264`), the quality `VT_QUALITY` is matched to. The renderer never reads the source itself: `generate.trim_media` re-encodes it to an 8-bit H.264 mp4 first, the whole of it when the config has no `trim:`, so any source fetch takes (MKV, WebM, VP9, AV1, 10-bit HDR) renders.
 
 `generate.py --vertical` delivers a 1920×1080 style as 1080×1920, black above and below, inside the render's own encode. The picture is 1080×608, about a third of the frame, so bars' Arabic arrives on the phone at 120pt nominal instead of 213; the native `vertical` style avoids that trade. Both `horizontal` and `bars` compose their whole look at 1080×608 (`render_text.geometry`, `render_bars.geometry`), which is cheaper and looks the same at the size it is shown (`OPTIMIZATIONS.md`). `letterbox.py` does the same to an already-finished file (and refuses a portrait one).
 
@@ -73,4 +73,4 @@ Facebook thumbnail upload is optional: HTTP, transport, timeout or local file er
 
 ## Environments
 
-`./install.sh` / `INSTALL.md`. Render: `tools/render-venv` (RAQM Pillow). Whisper: `asr-venv`. Align: `align-venv` (`ctc-forced-aligner` from git — PyPI name is unrelated). GPU render: `tools/render_gpu`, swiftc-built from `pipeline/gpu/render_gpu.swift` (macOS; a stale or missing binary is an error, not a fallback). Machine config in `.env` only. `docs/asr-and-alignment.md` before an ASR swap; `OPTIMIZATIONS.md` before a performance change.
+`install.py` / `INSTALL.md`. Render: `tools/render-venv` (RAQM Pillow). Whisper: `asr-venv`. Align: `align-venv` (`ctc-forced-aligner` from its GitHub source zip — PyPI name is unrelated). Each stage re-runs itself under its venv (`generate.use_venv`). GPU render: `tools/render_gpu`, swiftc-built from `pipeline/gpu/render_gpu.swift` (macOS; a stale or missing binary is an error, not a fallback); elsewhere ffmpeg renders. Machine config in `.env` only. `docs/asr-and-alignment.md` before an ASR swap; `OPTIMIZATIONS.md` before a performance change.

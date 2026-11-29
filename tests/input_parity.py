@@ -5,7 +5,7 @@
 tests/gpu_parity.py pins every style off one well-behaved source. This runs
 the same graphs (its builders, its WINDOW) off the sources that took
 render_gpu down a different path, and compares every frame and the colour
-tags with ffmpeg 9.0.2's own render of the graph -- exact, no tolerance:
+tags with ffmpeg 9.1's own render of the graph -- exact, no tolerance:
 
     cover      no crop, --vertical: 1280x720 and 1920x800 cover-scale to an
                odd width, so swscale's packed RGBA forces full chroma
@@ -14,6 +14,7 @@ tags with ffmpeg 9.0.2's own render of the graph -- exact, no tolerance:
     offset     a container start of 0.2s (`-output_ts_offset`), which
                ffmpeg's input takes to 0; bars ends a frame early on it
     hlg        BT.2020 HLG 10-bit HEVC, through generate.trim_media
+    topleft    top-left chroma siting, which trim_media converts to left
 
 then runs generate.run_config end to end with no `trim:` off the sources
 AVFoundation cannot read (H.264 in MKV, VP9 in WebM, AV1 in mp4): each must
@@ -22,7 +23,9 @@ no-`trim:` config also runs --verify-only, whose verification block must be
 the full render's.
 
 Nothing is golden here, so nothing is blessed: a failure is render_gpu
-leaving ffmpeg's arithmetic.
+leaving ffmpeg's arithmetic. On macOS the H.264 MKV renders once more on
+the ffmpeg path every other system renders on; off macOS only the
+end-to-end runs exist, all on that path.
 """
 import contextlib
 import io
@@ -40,7 +43,7 @@ sys.path.insert(0, HERE)
 import gpu_parity as P  # noqa: E402  (also puts pipeline/ on the path)
 import generate as G  # noqa: E402
 from generate import FFMPEG, FFPROBE  # noqa: E402
-from render_common import GPU_BIN  # noqa: E402
+import render_common as RC  # noqa: E402
 
 BT709 = ["-colorspace", "bt709", "-color_primaries", "bt709",
          "-color_trc", "bt709", "-color_range", "tv"]
@@ -59,7 +62,9 @@ def make(tmp, name, size, video, dur=P.WINDOW + 1, vf=None):
                     "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", str(dur)]
                    + (["-vf", vf] if vf else []) + video
                    + ["-c:a", "libopus" if name.endswith(".webm") else "aac",
-                      path], check=True)
+                      path], check=True,
+                   # SVT-AV1 logs its banner past -v error
+                   env=dict(os.environ, SVT_LOG="1"))
     return path
 
 
@@ -79,6 +84,12 @@ X265_HLG = (["-c:v", "libx265", "-preset", "ultrafast",
 
 def hlg(tmp):
     src = make(tmp, "hlg10.mp4", "1920x1080", X265_HLG[0], vf=X265_HLG[1])
+    return G.trim_media(src, 0.0, None)
+
+
+def topleft(tmp):
+    src = make(tmp, "topleft.mp4", "1920x1080",
+               X264 + BT709 + ["-chroma_sample_location", "topleft"])
     return G.trim_media(src, 0.0, None)
 
 
@@ -120,6 +131,7 @@ CASES = [
      text("horizontal", False, P.GP.CROP)),
     ("hlg-horizontal", hlg, text("horizontal", False, P.GP.CROP)),
     ("hlg-bars-portrait", hlg, lambda s, t: P.bars_graph(s, True, t)),
+    ("topleft-horizontal", topleft, text("horizontal", False, None)),
 ]
 
 # (name, file, encoder argv, -vf): sources only ffmpeg decodes here, and a
@@ -204,8 +216,13 @@ def e2e(tmp):
             config_path))
         return cfg
     G.resolve_paths = paths
+    gpu = RC.GPU
+    cases = [e + (gpu,) for e in E2E]
+    if gpu:
+        cases.append(("h264-mkv-ffmpeg",) + E2E[0][1:] + (False,))
     try:
-        for name, file, video, vf in E2E:
+        for name, file, video, vf, on in cases:
+            RC.GPU = on
             src = make(tmp, file, "1280x720", video, dur=E2E_DUR, vf=vf)
             cfg = os.path.join(tmp, name + ".yaml")
             out = os.path.join(tmp, name + "-out.mp4")
@@ -246,6 +263,7 @@ def e2e(tmp):
                          if proxy is not None else ""))
     finally:
         G.resolve_paths = resolve
+        RC.GPU = gpu
     return ok
 
 
@@ -255,27 +273,32 @@ def main(argv=None):
     if only - known:
         sys.exit("unknown case(s) %s (cases: %s)"
                  % (", ".join(sorted(only - known)), ", ".join(sorted(known))))
-    if not os.access(GPU_BIN, os.X_OK):
+    if RC.GPU and not os.access(RC.GPU_BIN, os.X_OK):
         sys.exit("tools/render_gpu missing: run ./install.sh")
+    if not RC.GPU:
+        if only - {"e2e"}:
+            sys.exit("render_gpu is macOS-only: %s cannot run here"
+                     % ", ".join(sorted(only - {"e2e"})))
+        print("SKIP  render_gpu cases: render_gpu is macOS-only")
     ok = True
     with tempfile.TemporaryDirectory(prefix="input-parity-") as tmp:
         G.TRIM_CACHE = os.path.join(tmp, "trim")
-        for name, fixture, build in CASES:
+        for name, fixture, build in CASES if RC.GPU else []:
             if only and name not in only:
                 continue
             src = fixture(tmp)
             fc, args, _ = build(src, tmp)
             try:
-                size, md5s, tags = P.render_frames(fc, args, tmp)
+                size, md5s, tags, _ = P.render_frames(fc, args, tmp)
             except subprocess.CalledProcessError as e:
                 ok = False
                 print("FAIL  %s: render_gpu: %s" % (name, e.stderr.strip()),
                       file=sys.stderr)
                 continue
-            want, want_tags = P.ffmpeg_frames(fc, args, size, tmp)
+            want_size, want, want_tags, _ = P.ffmpeg_frames(fc, args, tmp)
             bad = [i for i in range(max(len(want), len(md5s)))
                    if i >= len(want) or i >= len(md5s) or want[i] != md5s[i]]
-            if not bad and tags == want_tags:
+            if not bad and tags == want_tags and size == want_size:
                 print("OK    %s: %d frames %s, every frame identical, tags %s"
                       % (name, len(md5s), size, tags))
                 continue

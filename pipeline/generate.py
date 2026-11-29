@@ -1,8 +1,8 @@
 """pipeline/generate.py -- reel config YAML -> rendered reel.
 
-    tools/render-venv/bin/python pipeline/generate.py sources/<id>/<reel>.yaml
-    tools/render-venv/bin/python pipeline/generate.py --print-schema
-    tools/render-venv/bin/python pipeline/generate.py <reel>.yaml --verify-only
+    python3 pipeline/generate.py sources/<id>/<reel>.yaml
+    python3 pipeline/generate.py --print-schema
+    python3 pipeline/generate.py <reel>.yaml --verify-only
 
 This file owns everything the styles share: config validation, verse
 resolution, aligning the Whisper word timings against the known-correct
@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -73,6 +74,29 @@ def envvar(name, default=None):
                 if v:
                     return v
     return default
+
+
+def venv_python(name):
+    """tools/<name>-venv's interpreter: bin/python, or Scripts/python.exe on
+    Windows -- whichever exists, else this platform's."""
+    venv = os.path.join(ROOT, "tools", name + "-venv")
+    paths = [os.path.join(venv, "bin", "python"),
+             os.path.join(venv, "Scripts", "python.exe")]
+    return next((p for p in paths if os.path.exists(p)),
+                paths[os.name == "nt"])
+
+
+def use_venv(name):
+    """Re-run this script under tools/<name>-venv unless it runs there
+    already, so every stage starts from any python3. Without the venv it
+    stays here, where the import that needs it says so."""
+    py = venv_python(name)
+    if not os.path.exists(py) or os.path.samefile(
+            sys.prefix, os.path.dirname(os.path.dirname(py))):
+        return
+    if os.name == "nt":  # no exec on Windows: the child's exit is ours
+        sys.exit(subprocess.run([py] + sys.argv).returncode)
+    os.execv(py, [py] + sys.argv)
 
 
 # The one resolution every render-side script uses: the renderers, fx.py,
@@ -291,8 +315,9 @@ def run(cmd, **kw):
 def part_file(path):
     """Yield a pid-tagged part path to write `path`'s bytes to; rename it
     into place only if the block completes, and remove it either way. The
-    media caches (trim, heat, snow) are keyed by name alone, so a file that
-    exists must be complete -- and a producer killed from outside (^C, a
+    delivered reel must never be half a file, and the media caches (trim,
+    heat, snow) are keyed by name alone, so a file that exists must be
+    complete -- and a producer killed from outside (^C, a
     timeout, the OOM killer) never reaches a cleanup line of its own, leaving
     a truncated mp4 every later run would load as a valid short input. The
     pid goes BEFORE the extension: ffmpeg picks its muxer off the suffix."""
@@ -362,6 +387,13 @@ def trim_media(path, start, end, thumb=False):
     cmd += ["-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p"]
     cmd += (["-vf", "scale=32:-2", "-preset", "ultrafast"] if thumb
             else ["-preset", "veryfast", "-crf", "10"])
+    # render_gpu reads left siting only. Both sides are named: before 9.1,
+    # ffmpeg's scale ignores the frame's own.
+    loc = run([FFPROBE, "-v", "error", "-select_streams", "v:0",
+               "-show_entries", "stream=chroma_location", "-of", "csv=p=0",
+               src]).stdout.strip()
+    if not thumb and loc not in ("left", "unspecified", ""):
+        cmd += ["-vf", "scale=in_chroma_loc=%s:out_chroma_loc=left" % loc]
     cmd += ["-c:a", "aac", "-b:a", "192k"]
     key = [(p, os.stat(p).st_size, os.stat(p).st_mtime_ns)
            for p in (src, shutil.which(FFMPEG) or FFMPEG)] + cmd
@@ -964,8 +996,10 @@ def load_config(path):
     try:
         import yaml
     except ImportError:
-        sys.exit("PyYAML not available -- run with tools/render-venv/bin/python")
-    raw = yaml.safe_load(open(path, encoding="utf-8"))
+        sys.exit("PyYAML not available -- run install.py, which builds "
+                 "tools/render-venv")
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
     if not isinstance(raw, dict):
         raise SystemExit("config %s is not a YAML mapping" % path)
     unknown = sorted(set(raw) - set(DEFAULTS))
@@ -1104,7 +1138,8 @@ def resolve_paths(cfg, config_path, output_override=None):
     cfg["output"] = os.path.abspath(
         output_override or cfg["output"]
         or os.path.join(ROOT, "reels", stem + ".mp4"))
-    cfg["tmp_dir"] = os.path.join("/tmp", "quran-pipeline", stem)
+    cfg["tmp_dir"] = os.path.join(tempfile.gettempdir(), "quran-pipeline",
+                                  stem)
     return cfg
 
 
@@ -1270,4 +1305,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    use_venv("render")
     sys.exit(main())

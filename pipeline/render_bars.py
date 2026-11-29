@@ -38,7 +38,8 @@ from render_common import (FADE_IN_S, FADE_OUT_S, FFMPEG,  # noqa: E402
 
 if not features.check("raqm"):
     sys.exit("FATAL: Pillow lacks RAQM (HarfBuzz+FriBiDi) -- Arabic would be "
-             "laid out unjoined, left to right. Use tools/render-venv/bin/python.")
+             "laid out unjoined, left to right. Run under tools/render-venv "
+             "(install.py builds it).")
 
 # ---------------------------------------------------------------------------
 # Style constants, derived from pixel measurements of the two reference reels

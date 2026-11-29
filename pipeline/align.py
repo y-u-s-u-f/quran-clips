@@ -1,7 +1,7 @@
 """pipeline/align.py -- forced word timing for a reel config.
 
-    tools/align-venv/bin/python pipeline/align.py sources/<id>/<reel>.yaml
-    tools/align-venv/bin/python pipeline/align.py sources/<id>/*.yaml
+    python3 pipeline/align.py sources/<id>/<reel>.yaml
+    python3 pipeline/align.py sources/<id>/*.yaml
 
 Several configs in one invocation share the torch import and the model load,
 which is the whole start-up cost; each is otherwise aligned exactly as it
@@ -533,4 +533,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    generate.use_venv("align")
     sys.exit(main())

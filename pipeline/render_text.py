@@ -55,7 +55,8 @@ from render_common import (FADE_IN_S, FADE_OUT_S, FPS,  # noqa: E402
 
 if not features.check("raqm"):
     sys.exit("FATAL: Pillow lacks RAQM (HarfBuzz+FriBiDi) -- Arabic would be "
-             "laid out unjoined, left to right. Use tools/render-venv/bin/python.")
+             "laid out unjoined, left to right. Run under tools/render-venv "
+             "(install.py builds it).")
 
 # ---------------------------------------------------------------------------
 # Style constants, derived from pixel measurements of the three landscape
@@ -658,7 +659,7 @@ def reframe(orientation, info, crop):
         raise SystemExit(
             "this source is %dx%d and the reel is %s, so it needs a reviewed "
             "`crop:` -- a blind centre crop would cut the reciter. Solve it "
-            "with\n    tools/render-venv/bin/python pipeline/crop.py "
+            "with\n    python3 pipeline/crop.py "
             "<config> --write --annotate /tmp/crop.png\nwhich writes `crop:` "
             "and `%s:` together."
             % (info["width"], info["height"], orientation,

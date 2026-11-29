@@ -4,7 +4,7 @@
 // this binary is the renderer that runs them -- the -filter_complex string
 // and input argv, read from a JSON plan -- on Metal, so every constant stays
 // in Python and the graph stays the spec. No style is named here: a style is
-// the set of filters its graph uses. Each filter is a port of its ffmpeg 9.0.2
+// the set of filters its graph uses. Each filter is a port of its ffmpeg 9.1
 // C (or, where the arm64 build dispatches to it, NEON) implementation in the
 // same order and precision: swscale's initFilter / hscale / vscale / yuv2rgb,
 // eq's LUT, colorbalance's float path, vignette's dither LCG, gblur's IIR,
@@ -827,8 +827,11 @@ enum PF: String { case yuv420, yuva420, rgb, rgba, gray }
 struct Meta {
     var range = 0          // 0 tv/unspecified, 1 pc
     var csp = 2            // AVColorSpace: 0 rgb, 1 bt709, 2 unspecified, 5/6 bt601
-    var hloc = 128         // av_chroma_location_enum_to_pos x (0 left, 128 center)
-    var vloc = 128
+    // The chroma location negotiated on this link, as av_chroma_location_enum_to_pos
+    // (-513: unspecified). A video input pins its own; every filter but scale
+    // shares one list over all its links, and scale's output reduces to its
+    // input's, so an RGB link carries what an RGB -> YUV conversion lands on.
+    var hloc = -513, vloc = -513
     var sar = (1, 1)
     // The matrix and range an RGB -> YUV conversion downstream lands on:
     // ffmpeg's format negotiation carries a YUV input's csp and range through
@@ -1187,7 +1190,8 @@ final class Sws {
         m.ncspAt = src.meta.ncspAt.map { reduced($0, by: at) }
         m.nrange = srgb ? src.meta.nrange : src.meta.range
         if drgb { m.range = 1; m.csp = 0 } else if dstPF == .gray { m.range = 1; m.csp = src.meta.csp }
-        else { m.range = m.nrange; m.csp = srgb ? m.ncsp : src.meta.csp; m.hloc = srgb ? 128 : src.meta.hloc; m.vloc = srgb ? 128 : src.meta.vloc }
+        else { m.range = m.nrange; m.csp = srgb ? m.ncsp : src.meta.csp }
+        m.hloc = src.meta.hloc; m.vloc = src.meta.vloc
         if (w, h) != (src.w, src.h) {
             // vf_scale's output SAR keeps the display aspect
             let n = src.meta.sar.0 * h * src.w, d = src.meta.sar.1 * w * src.h
@@ -1523,9 +1527,12 @@ final class VideoIn {
         // trim_media delivers 8-bit; a deeper stream would be AVFoundation's own reduction
         if let bits = ext["BitsPerComponent"] as? Int, bits > 8 { die("\(s.path): \(bits)-bit video not ported (cut it with generate.trim_media)") }
         meta.ncsp = meta.csp; meta.nrange = meta.range; meta.ncspAt = 0
-        // the chroma location tag is not read: ffmpeg's scale resolves to
-        // centre siting on these left-tagged streams (measured: its output is
-        // byte-identical to in_h_chr_pos=128:out_h_chr_pos=128)
+        // left: h2645's VUI default. AVFoundation reads a top-left tag as
+        // centre, so no other tag is trusted; trim_media cuts them to left.
+        if let loc = ext["CVImageBufferChromaLocationTopField"] as? String, loc != "Left" {
+            die("\(s.path): chroma location \(loc) not ported (cut it with generate.trim_media)")
+        }
+        (meta.hloc, meta.vloc) = (0, 128)
         if let seg = t.segments.first, seg.isEmpty { emptyEdit = seg.timeMapping.target.duration }
         slots = (0..<3).map { _ in Img(.yuv420, w, h, meta) }
         open()
@@ -1766,7 +1773,12 @@ func fsMeta(_ imgs: [Img]) -> Meta {
         m.ncsp = w.meta.ncsp; m.ncspAt = w.meta.ncspAt
     }
     m.nrange = imgs.map { $0.meta.nrange }.max()!
+    pinLoc(&m, imgs)
     return m
+}
+
+func pinLoc(_ m: inout Meta, _ imgs: [Img]) {
+    if let p = imgs.first(where: { $0.meta.hloc != -513 }) { m.hloc = p.meta.hloc; m.vloc = p.meta.vloc }
 }
 
 final class Graph {
@@ -2167,7 +2179,7 @@ final class Graph {
             let sub = main.pf == .yuva420 ? 1 : 0
             func norm(_ d: Double) -> Int { d.isNaN ? Int(Int32.max) : Int(Int32(truncatingIfNeeded: Int(d))) & ~((1 << sub) - 1) }
             let x = norm(xe.eval(vars)), y = norm(ye.eval(vars))
-            if out == nil { out = Img(main.pf, main.w, main.h, main.meta) }
+            if out == nil { var m = main.meta; pinLoc(&m, [main, ov]); out = Img(main.pf, main.w, main.h, m) }
             let o = out!
             o.gray = main.gray && ov.gray
             let inside = x < main.w && x + ov.w >= 0 && y < main.h && y + ov.h >= 0

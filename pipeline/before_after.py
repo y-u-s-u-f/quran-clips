@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A finished reel beside its source: reels/<reel>-before-after.mp4.
 
-    tools/render-venv/bin/python pipeline/before_after.py sources/<id>/<reel>.yaml
+    python3 pipeline/before_after.py sources/<id>/<reel>.yaml
 
 1080x1920 white canvas, "ORIGINAL" (the source over the config's trim window)
 above "EDITED" (the finished reel's picture, never re-rendered), each 960x540;
@@ -15,7 +15,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from generate import FFMPEG, FFPROBE, load_config, resolve_paths  # noqa: E402
+from generate import (FFMPEG, FFPROBE, load_config,  # noqa: E402
+                      resolve_paths, use_venv)
 
 W, H = 1080, 1920
 PANEL = (60, 390), (60, 1070)          # top-left of each 960x540 panel
@@ -69,6 +70,7 @@ def before_after(config):
 
 
 if __name__ == "__main__":
+    use_venv("render")
     if len(sys.argv) != 2:
         sys.exit("usage: before_after.py <config.yaml>")
     print(before_after(sys.argv[1]))

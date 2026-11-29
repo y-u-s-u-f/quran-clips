@@ -1,55 +1,58 @@
 # Installing quran-clips
 
-macOS: rendering runs on Metal (`tools/render_gpu`), so there is no rendering on Linux; fetch, transcription, alignment and publishing run there too. One script does the whole setup and is safe to re-run:
+macOS renders on Metal (`tools/render_gpu`). Linux and Windows render the same filtergraphs through ffmpeg into libx264. One script does the whole setup and is safe to re-run:
 
 ```sh
-./install.sh            # install everything
-./install.sh --check    # report what resolved, change nothing
+python3 install.py            # install everything (./install.sh runs the same)
+python3 install.py --check    # report what resolved, change nothing
 ```
 
-It checks the system tools (the ffmpeg, ffprobe and yt-dlp that `QC_FFMPEG` / `QC_FFPROBE` / `QC_YT_DLP` name when set, as every script resolves them), builds the three Python environments and the GPU renderer, checks the vision API settings, and creates `.env` from the template. `--check` suppresses Python bytecode writes as well as setup operations. A green summary means every pipeline stage can run; anything listed under `MISSING:` names exactly which stage it blocks and the command that fixes it.
+On Windows type `python` (or `py`) for `python3`, here and in every command. The script checks the system tools (the ffmpeg, ffprobe and yt-dlp that `QC_FFMPEG` / `QC_FFPROBE` / `QC_YT_DLP` name when set, as every script resolves them), builds the three Python environments and, on macOS, the GPU renderer, checks the vision API settings, and creates `.env` from the template. `--check` suppresses Python bytecode writes as well as setup operations. A green summary means every pipeline stage can run; anything listed under `MISSING:` names exactly which stage it blocks and the command that fixes it. `WARNING:` lines block nothing yet, such as a yt-dlp over 60 days old, which YouTube soon stops serving. Each venv line names the Python it runs; new venvs take the one running the script.
 
 ## 1. System tools
 
-Installed with your package manager, not by the script:
+Installed with your package manager. On Windows the script installs a missing ffmpeg or yt-dlp with winget; open a new terminal after it so PATH picks them up.
 
 ```sh
 # macOS
-brew install ffmpeg yt-dlp python3
+brew install ffmpeg yt-dlp python3 fribidi
 # Debian/Ubuntu
-sudo apt install ffmpeg yt-dlp python3-venv
+sudo apt install ffmpeg yt-dlp python3-venv libfribidi0
+# Windows: Python 3.14+ from python.org; install.py does ffmpeg, yt-dlp and FriBiDi
+# A C++ compiler for the aligner: Xcode command line tools / build-essential /
+# Microsoft C++ Build Tools
 ```
 
 | tool | needed by | notes |
 |---|---|---|
-| `python3` | everything | 3.10+ |
-| `ffmpeg` / `ffprobe` | cutting, probing, audio, the mux, the bars bakes | the bars `heat` effect needs ffmpeg's `perlin` source (ffmpeg ≥ 7.1); older builds work with `fx: {heat: false}` in the reel config |
-| `yt-dlp` | `fetch.py` for YouTube sources | local files work without it |
-| `swiftc` | building `tools/render_gpu`, every style's renderer | macOS: `xcode-select --install`. No Metal (Linux): no rendering |
+| `python3` | everything | 3.10+; 3.14+ on Windows, to unpack FriBiDi |
+| `ffmpeg` / `ffprobe` | cutting, probing, audio, the mux, the bars bakes; off macOS the render itself | ffmpeg ≥ 7.1: the bars `heat` effect needs its `perlin` source, and the render off macOS reads its graph with `-/filter_complex`. On macOS an older build works with `fx: {heat: false}` in the reel config |
+| `yt-dlp` | `fetch.py` for YouTube sources | local files work without it. Keep it current: `yt-dlp -U` or your package manager |
+| `swiftc` | macOS only: building `tools/render_gpu`, every style's renderer there | `xcode-select --install`. Linux and Windows need none: ffmpeg renders |
 
 ## 2. The three Python environments
 
-`install.sh` builds all three. They are deliberately separate — whisper's and torch's dependency trees must never be installed into the interpreter that renders Arabic (see "Arabic shaping" below):
+`install.py` builds all three. They are deliberately separate — whisper's and torch's dependency trees must never be installed into the interpreter that renders Arabic (see "Arabic shaping" below):
 
 * **`tools/render-venv`** — PyYAML + Pillow with RAQM. Runs `generate.py`, `crop.py` and the two style renderers.
 * **`tools/asr-venv`** — the Whisper backend: `mlx-whisper` on Apple silicon, `faster-whisper` (CPU/CUDA) everywhere else, or whichever `QC_ASR_BACKEND` in `.env` names. Runs the transcription subprocess only. `mlx-whisper` installs without its declared torch dependency: only its checkpoint converter imports torch, which has no Python 3.15 wheel on PyPI.
-* **`tools/align-venv`** — `ctc-forced-aligner` (torch, Meta's MMS model, ~1.2 GB on first use). Runs `align.py`. Installed from git: the PyPI package of that name is an unrelated project. Torch installs from PyPI first, falling back to its nightly CPU index when that fails (needed for Python 3.15).
+* **`tools/align-venv`** — `ctc-forced-aligner` (torch, Meta's MMS model, ~1.2 GB on first use). Runs `align.py`. Installed from its GitHub source zip (no git needed; it compiles a C++ extension): the PyPI package of that name is an unrelated project. Torch installs from PyPI first, falling back to its nightly CPU index when that fails (needed for Python 3.15).
 
-`fetch.py`, `transcribe.py`, `quran.py`, `publish.py` and `letterbox.py` run on any plain `python3`.
+`fetch.py`, `transcribe.py`, `quran.py`, `publish.py` and `letterbox.py` run on any plain `python3`. `align.py`, `crop.py`, `generate.py` and `before_after.py` re-run themselves under their venv, so `python3 pipeline/<stage>.py` is the command for every stage. The venv's interpreter is `bin/python`, or `Scripts\python.exe` on Windows (`generate.venv_python`).
 
-`install.sh` also compiles `pipeline/gpu/render_gpu.swift` to `tools/render_gpu` (Metal + VideoToolbox), and recompiles it whenever the source is newer. `generate.py` refuses a missing or stale binary rather than fall back; `tests/gpu_parity.py` checks a new machine's GPU against the frame goldens (pinned on an M1; another Mac may differ in the last bit -- see AGENTS.md invariant 4).
+On macOS `install.py` also compiles `pipeline/gpu/render_gpu.swift` to `tools/render_gpu` (Metal + VideoToolbox), and recompiles it whenever the source is newer. `generate.py` refuses a missing or stale binary rather than fall back; `tests/gpu_parity.py` checks a new machine's GPU against the frame goldens (pinned on an M3 Max; another Mac may differ in the last bit -- see AGENTS.md invariant 4). On Linux and Windows there is nothing to build: `render_common.encode` runs the same graph through ffmpeg into libx264, and `tests/gpu_parity.py` checks each case's frame count, size, colour tags and stills against the goldens.
 
 ### Arabic shaping (RAQM) — the one thing worth understanding
 
 Pillow must be built against RAQM (HarfBuzz + FriBiDi). Without it, Arabic does not fail — it silently renders unjoined, left-to-right, and every caption is wrong. The renderers hard-exit at import when RAQM is missing rather than produce that.
 
-Recent pip wheels of Pillow bundle RAQM on macOS and manylinux, which is what `install.sh` tries first. When the wheel lacks it but your system python's Pillow has it, the script rebuilds the venv with `--system-site-packages` to inherit that Pillow instead. If both routes fail, install a RAQM-enabled Pillow system-wide (e.g. Homebrew python + `libraqm`) and re-run `./install.sh`.
+Pillow's pip wheels carry RAQM but load FriBiDi from the system at runtime: `brew install fribidi` on macOS, `apt install libfribidi0` on Debian/Ubuntu. Pillow ships no FriBiDi for Windows, so there `install.py` downloads MSYS2's `libfribidi-0.dll` (pinned by SHA-256) into `tools/fribidi/` and adds a `fribidi.pth` to the render venv that loads it at every start, where Pillow finds it. That needs Python 3.14+, which unpacks MSYS2's `.tar.zst`. `install.py` tries the wheel first. When the wheel lacks RAQM but the python running the script has it, the script rebuilds the venv with `--system-site-packages` to inherit that Pillow instead. If both routes fail, install a RAQM-enabled Pillow system-wide (e.g. Homebrew python + `libraqm`) and re-run `python3 install.py`.
 
 Never `pip install` whisper, torch, opencv, or anything heavy into the render interpreter: a careless dependency resolve replacing its Pillow is exactly the failure the split exists to prevent.
 
 ## 3. Machine configuration — `.env`
 
-`install.sh` creates `.env` from `.env.example` when it is absent. Open it and fill in what applies to this machine: on a laptop with ffmpeg on PATH that is usually nothing; on a cloud host it is at least the proxy pool; to publish, the Meta credentials. `.env.example` documents every key, the precedence (shell > `.env` > default) and the proxy escalation order.
+`install.py` creates `.env` from `.env.example` when it is absent. Open it and fill in what applies to this machine: on a laptop with ffmpeg on PATH that is usually nothing; on a cloud host it is at least the proxy pool; to publish, the Meta credentials. `.env.example` documents every key, the precedence (shell > `.env` > default) and the proxy escalation order.
 
 ## 4. Optional: a vision API for framing
 
@@ -58,8 +61,8 @@ Never `pip install` whisper, torch, opencv, or anything heavy into the render in
 ## 5. Verify
 
 ```sh
-./install.sh --check                 # every line green, .env present
-tools/render-venv/bin/python pipeline/generate.py --print-schema
+python3 install.py --check          # every line green, .env present
+python3 pipeline/generate.py --print-schema
 python3 pipeline/quran.py 1:1        # prints the ayah + BOTH translations
 ```
 

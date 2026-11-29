@@ -1,6 +1,6 @@
 """pipeline/crop.py -- solve a reel's framing at authoring time.
 
-    tools/render-venv/bin/python pipeline/crop.py sources/<id>/<reel>.yaml
+    python3 pipeline/crop.py sources/<id>/<reel>.yaml
         [--frames 4] [--annotate out.png] [--write] [--force]
 
 Samples frames from the reel's trim window, asks a vision model (any
@@ -343,6 +343,7 @@ def annotate(path, s, m, style, W, out):
     else:
         c0 = x + (s["cap"] - cap / 2.0) * w
         rect(c0, y + 0.3 * h, c0 + cap * w, y + 0.7 * h, (80, 160, 255))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     im.save(out)
     print("annotate: %s" % out)
 
@@ -497,4 +498,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    generate.use_venv("render")
     main()

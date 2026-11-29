@@ -15,7 +15,7 @@ chosen per machine, from .env:
     QC_ASR_BACKEND   mlx (Apple silicon default) | faster (everywhere else)
     QC_ASR_MODEL     hub id or an absolute path to downloaded weights
     QC_ASR_PYTHON    interpreter that can import the backend
-                     (default: tools/asr-venv/bin/python, else this python)
+                     (default: tools/asr-venv's python, else this python)
 
 Both backends load the same large-v3-turbo weights; only the runtime differs.
 They do NOT emit identical word boundaries, so switching backends re-times
@@ -129,12 +129,12 @@ def interpreter(name):
     An environment that already works is never rebuilt."""
     module = MODULES[name]
     candidates = [envvar("QC_ASR_PYTHON"),
-                  os.path.join(ROOT, "tools", "asr-venv", "bin", "python"),
+                  generate.venv_python("asr"),
                   sys.executable]
     for py in candidates:
         if py and os.path.exists(py) and _can_import(py, module):
             return py
-    raise SystemExit("no interpreter can import %s -- run ./install.sh "
+    raise SystemExit("no interpreter can import %s -- run install.py "
                      "(it builds tools/asr-venv)" % module)
 
 

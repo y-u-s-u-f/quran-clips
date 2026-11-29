@@ -22,26 +22,34 @@ and three of them again off a BT.601 or a full-range source (CASES),
 renders each to raw yuv420p frames and compares every frame's md5 with
 tests/golden/gpu-<case>.framemd5 -- exact, no tolerance -- and the colour
 tags render_gpu reports with the header's. Every frame of every golden is
-identical to ffmpeg 9.0.2's own render of the same graph, and the tags to
-its last frame's: `--ffmpeg` checks exactly that, against a live render.
+identical to ffmpeg 9.1's own render of the same graph, and the tags to its
+last frame's: `--ffmpeg` checks exactly that, against a live render.
 
-The footage is synthesized (testsrc2 at 30000/1001 in an mp4 with B-frames,
-so the edit list and the fps mapping are exercised, tagged BT.709 like the
-fetched sources, so the matrix the RGB -> YUV conversion negotiates is
-exercised), because the golden's source is not tracked. Snow and heat come
-from render_bars' caches, baked on first use. Each golden's header carries
-the hash of every media input, so a changed input (a new ffmpeg encoding
-the fixture differently, a re-baked map) is reported as that, not as a
-pixel drift.
+The footage is committed (tests/golden/source-<tags>.mp4: testsrc2 at
+30000/1001 with B-frames, so the edit list and the fps mapping are
+exercised, tagged BT.709 like the fetched sources, so the matrix the RGB ->
+YUV conversion negotiates is exercised), so a new ffmpeg cannot move it.
+Snow and heat come from render_bars' caches, baked on first use by the local
+ffmpeg. Each golden's header carries the hash of every media input, so a
+changed input (a re-baked map) is reported as that, not as a pixel drift.
 
-The goldens are pinned on an Apple M1: Metal's float maths belongs to the
-GPU it runs on, so another Mac may differ in the last bit. `--bless` is an
-owner decision, as for graph_parity: render a known reel, PSNR it against
-the previous render and look at stills first.
+The goldens are pinned on an Apple M3 Max: Metal's float maths belongs to
+the GPU it runs on, so another Mac may differ in the last bit; a failure
+prints how far the STILLS are from the golden's. `--bless` is an owner
+decision, as for graph_parity: render a known reel, PSNR it against the
+previous render and look at stills first.
+
+Off macOS there is no render_gpu: ffmpeg renders each case, as the delivery
+does there, and its pixels belong to its build. There each case must match
+its golden's frame count, size and colour tags, and its STILLS -- two frames
+reduced 4x, tests/golden/gpu-<case>.png -- must sit within STILL_DB of the
+golden's: a moved or missing layer falls far below it, a build's rounding
+does not.
 """
 import argparse
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -54,13 +62,20 @@ import graph_parity as GP  # noqa: E402  (also puts pipeline/ on the path)
 import generate as G  # noqa: E402
 import render_bars as RB  # noqa: E402
 import render_text as RT  # noqa: E402
-from render_common import FFMPEG, GPU_BIN  # noqa: E402
+from PIL import Image  # noqa: E402
+from render_common import FFMPEG, GPU, GPU_BIN  # noqa: E402
 
 WINDOW = 9.0
 ENGLISH = ["There has certainly come to you a Messenger",
            "Grievous to him is what you suffer, and by Allah he is "
            "concerned over you"]
 PORTRAIT_CROP = {"x": 656, "y": 0, "w": 608, "h": 1080}
+STILLS = (120, 240)          # 4s and 8s: each of the two cards fully up
+# ffmpeg 9.1 matches these stills exactly, and 9.0.2's chroma siting sits
+# 54.7-65.2 dB from them over every case; on horizontal-landscape a 1px
+# caption shift reads 41.8 dB, 4px 32.1, a dropped English line 29.1, a
+# BT.601 source in a BT.709 case 28.2.
+STILL_DB = 45
 
 
 # the footage's tags: the fetched sources' BT.709, then the tags a source can
@@ -75,13 +90,15 @@ SOURCES = {
 }
 
 
-def source(tmp, tags="bt709"):
-    path = os.path.join(tmp, "source-%s.mp4" % tags)
+def source(tags="bt709"):
+    """The committed footage, synthesized here when absent. crf 40: only its
+    bytes matter, and they must not move with the local encoder."""
+    path = os.path.join(GP.GOLDEN, "source-%s.mp4" % tags)
     if not os.path.exists(path):
         subprocess.run([FFMPEG, "-v", "error", "-y",
                         "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30000/1001",
                         "-f", "lavfi", "-i", "sine=f=440:r=48000",
-                        "-t", str(WINDOW + 1), "-c:v", "libx264", "-crf", "18",
+                        "-t", str(WINDOW + 1), "-c:v", "libx264", "-crf", "40",
                         "-pix_fmt", "yuv420p"] + SOURCES[tags]
                        + ["-c:a", "aac", path], check=True)
     return path
@@ -180,20 +197,41 @@ def sha(path):
     return h.hexdigest()[:16]
 
 
-def frame_md5s(raw, size):
+def still(frame, w, h):
+    """A yuv420p frame with each plane box-averaged down 4x, laid out as
+    yuv420p again."""
+    y, c = w * h, w * h // 4
+    planes = ((0, w, h), (y, w // 2, h // 2), (y + c, w // 2, h // 2))
+    return b"".join(Image.frombytes("L", (pw, ph), frame[o:o + pw * ph])
+                    .reduce(4).tobytes() for o, pw, ph in planes)
+
+
+def frames(raw, size):
+    """-> ([md5 per frame], the STILLS reduced by `still`) of a raw yuv420p
+    file, which it removes."""
     w, h = map(int, size.split("x"))
     n = w * h * 3 // 2
-    md5s = []
+    md5s, stills = [], b""
     with open(raw, "rb") as f:
-        for b in iter(lambda: f.read(n), b""):
+        for i, b in enumerate(iter(lambda: f.read(n), b"")):
             md5s.append(hashlib.md5(b).hexdigest())
+            if i in STILLS:
+                stills += still(b, w, h)
     os.remove(raw)
-    return md5s
+    return md5s, stills
+
+
+def psnr(a, b):
+    """dB between two byte strings of samples; 0 when their sizes differ."""
+    if len(a) != len(b):
+        return 0.0
+    mse = sum((x - y) ** 2 for x, y in zip(a, b)) / len(a)
+    return 10 * math.log10(255 ** 2 / mse) if mse else math.inf
 
 
 def render_frames(fc, argv, tmp):
-    """-> (size "WxH", [md5 per frame], colour tags) of render_gpu's raw
-    [vout]."""
+    """-> (size "WxH", [md5 per frame], colour tags, stills) of render_gpu's
+    raw [vout]."""
     plan, raw = os.path.join(tmp, "plan.json"), os.path.join(tmp, "gpu.yuv")
     with open(plan, "w") as f:
         json.dump({"in_argv": argv, "fc": fc, "dur": WINDOW}, f)
@@ -203,27 +241,54 @@ def render_frames(fc, argv, tmp):
     size = head.split("] yuv420p ")[1].split(",")[0]
     tags = json.loads(r.stdout)
     tags.pop("sar")
-    return size, frame_md5s(raw, size), tags
+    md5s, stills = frames(raw, size)
+    return size, md5s, tags, stills
 
 
-def ffmpeg_frames(fc, argv, size, tmp):
-    """-> ([md5 per frame], colour tags) of ffmpeg's own render of [vout]:
-    the frames the delivery encode reads, its last frame's tags."""
+def ffmpeg_frames(fc, argv, tmp):
+    """-> (size "WxH", [md5 per frame], colour tags, stills) of ffmpeg's own
+    render of [vout]: the frames the delivery encode reads, its last frame's
+    tags."""
     raw = os.path.join(tmp, "ffmpeg.yuv")
     r = subprocess.run([FFMPEG, "-v", "info", "-y"] + argv + [
         "-filter_complex", fc + ";[vout]showinfo[shown]", "-map", "[shown]",
         "-t", "%.3f" % WINDOW, "-f", "rawvideo", raw],
         check=True, capture_output=True, text=True)
-    last = [ln for ln in r.stderr.splitlines() if "color_range:" in ln][-1]
+    log = r.stderr.splitlines()
+    size = [ln for ln in log if "] n:" in ln][-1].split(" s:")[1].split()[0]
+    last = [ln for ln in log if "color_range:" in ln][-1]
     names = dict(kv.split(":") for kv in last.split("] ")[1].split())
     tags = {k: TAG_CODES[k][names[n]] for k, n in
             [("color_range", "color_range"), ("colorspace", "color_space"),
              ("color_primaries", "color_primaries"), ("color_trc", "color_trc")]}
-    return frame_md5s(raw, size), tags
+    md5s, stills = frames(raw, size)
+    return size, md5s, tags, stills
 
 
-def golden(name):
-    return os.path.join(GP.GOLDEN, "gpu-%s.framemd5" % name)
+def shape(name, fc, args, tmp):
+    """Off macOS: ffmpeg's render of the case against its golden's frame
+    count, size and colour tags, and its stills within STILL_DB."""
+    head, want = read_golden(golden(name))
+    size, md5s, tags, stills = ffmpeg_frames(fc, args, tmp)
+    got = (len(md5s), size, tags)
+    pinned = (len(want), head["size"], head["tags"])
+    db = psnr(stills, read_stills(name))
+    if got == pinned and db >= STILL_DB:
+        print("OK    %s: %d frames %s, tags %s, stills %.1f dB"
+              % ((name,) + got + (db,)))
+        return True
+    print("FAIL  %s: %d frames %s, tags %s, stills %.1f dB; golden %d frames "
+          "%s, tags %s, stills >= %d dB"
+          % ((name,) + got + (db,) + pinned + (STILL_DB,)), file=sys.stderr)
+    return False
+
+
+def golden(name, ext="framemd5"):
+    return os.path.join(GP.GOLDEN, "gpu-%s.%s" % (name, ext))
+
+
+def read_stills(name):
+    return Image.open(golden(name, "png")).tobytes()
 
 
 def read_golden(path):
@@ -247,19 +312,24 @@ def main(argv=None):
     for n in a.bless or []:
         if n not in names:
             sys.exit("unknown case %s (cases: %s)" % (n, ", ".join(names)))
-    if not os.access(GPU_BIN, os.X_OK):
+    if not GPU and (a.ffmpeg or a.bless is not None):
+        sys.exit("--ffmpeg and --bless check render_gpu: macOS only")
+    if GPU and not os.access(GPU_BIN, os.X_OK):
         sys.exit("tools/render_gpu missing: run ./install.sh")
     ok = True
     with tempfile.TemporaryDirectory(prefix="gpu-parity-") as tmp:
         for name, tags_key, build in CASES:
-            src = source(tmp, tags_key)
+            src = source(tags_key)
             fc, args, media = build(src, tmp)
+            if not GPU:
+                ok = shape(name, fc, args, tmp) and ok
+                continue
             inputs = {"source": sha(src)}
             inputs.update({k: sha(p) for k, p in media.items()})
-            size, md5s, tags = render_frames(fc, args, tmp)
+            size, md5s, tags, stills = render_frames(fc, args, tmp)
             path, rel = golden(name), os.path.relpath(golden(name), GP.ROOT)
             if a.ffmpeg:
-                want, want_tags = ffmpeg_frames(fc, args, size, tmp)
+                _, want, want_tags, want_stills = ffmpeg_frames(fc, args, tmp)
                 head = {"size": size, "inputs": inputs, "tags": want_tags}
                 rel = "ffmpeg's render"
             elif a.bless is not None and (not a.bless or name in a.bless):
@@ -268,6 +338,9 @@ def main(argv=None):
                                                "tags": tags},
                                               sort_keys=True) + "\n")
                     f.writelines("%d %s\n" % kv for kv in enumerate(md5s))
+                w = int(size.split("x")[0]) // 4
+                Image.frombytes("L", (w, len(stills) // w), stills).save(
+                    golden(name, "png"), optimize=True)
                 print("blessed %s (%d frames)" % (rel, len(md5s)))
                 continue
             elif not os.path.exists(path):
@@ -277,22 +350,22 @@ def main(argv=None):
                 continue
             else:
                 head, want = read_golden(path)
+                want_stills = read_stills(name)
             moved = [k for k in head["inputs"]
                      if head["inputs"][k] != inputs.get(k)]
             bad = [i for i in range(max(len(want), len(md5s)))
                    if i >= len(want) or i >= len(md5s) or want[i] != md5s[i]]
-            # a golden whose header has no tags pins the frames only
-            want_tags = head.get("tags", tags)
-            if not bad and size == head["size"] and tags == want_tags:
+            if not bad and size == head["size"] and tags == head["tags"]:
                 print("OK    %s: %d frames %s, every frame identical"
                       % (name, len(md5s), size))
                 continue
             ok = False
             print("FAIL  %s: %s, %d of %d frames differ (first: frame %d) "
-                  "against %s" % (name, size, len(bad), len(want), bad[0]
-                                  if bad else -1, rel), file=sys.stderr)
-            if tags != want_tags:
-                print("      colour tags %s, want %s" % (tags, want_tags),
+                  "against %s; stills %.1f dB from it"
+                  % (name, size, len(bad), len(want), bad[0] if bad else -1,
+                     rel, psnr(stills, want_stills)), file=sys.stderr)
+            if tags != head["tags"]:
+                print("      colour tags %s, want %s" % (tags, head["tags"]),
                       file=sys.stderr)
             if moved:
                 print("      the fixture's input(s) changed, not necessarily "

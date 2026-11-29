@@ -31,8 +31,10 @@ tools/
 *.mov
 *.wav
 *.m4a
-# README demo videos — the one place an .mp4 is tracked on purpose.
+# Tracked on purpose: the README demo videos, and tests/gpu_parity.py's
+# footage, which must not move with the local encoder.
 !docs/*.mp4
+!tests/golden/*.mp4
 
 # --- Machine-level config: paths, models, PROXY CREDENTIALS ----------------
 # .env carries proxy passwords and Meta tokens, so it must never be committed;
