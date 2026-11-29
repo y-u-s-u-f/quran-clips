@@ -415,11 +415,15 @@ def layout(orientation, phrases, english, cfg, face_bottom, geo):
     cap_h = cap_bb[3] - cap_bb[1]
     gap = int(ENGLISH["gap_below_arabic_frac"] * short)
     line_h = int(cap_pt * ENGLISH["line_height_mult"])
+    # Every card's English hangs off the deepest card's ink so it holds one
+    # line: on an Al-Imran reel a card with no marks below its letters is
+    # 31px shallower than one with a kasra.
+    ar_drop = max(ar_bbox(t, ar_font)[3] for t in texts)
 
     def rows(text, lines, ar_cy):
         """(arabic bbox, [(line, baseline_y)]) for one phrase at one anchor."""
         bb = ar_bbox(text, ar_font, (cx, ar_cy))
-        y0 = bb[3] + gap + cap_h
+        y0 = ar_cy + ar_drop + gap + cap_h
         return bb, [(ln, y0 + k * line_h) for k, ln in enumerate(lines)]
 
     def bounds(bb, base):
