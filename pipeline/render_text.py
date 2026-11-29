@@ -415,11 +415,15 @@ def layout(orientation, phrases, english, cfg, face_bottom, geo):
     cap_h = cap_bb[3] - cap_bb[1]
     gap = int(ENGLISH["gap_below_arabic_frac"] * short)
     line_h = int(cap_pt * ENGLISH["line_height_mult"])
+    # Every card's English hangs off the deepest card's ink so it holds one
+    # line: on an Al-Imran reel a card with no marks below its letters is
+    # 31px shallower than one with a kasra.
+    ar_drop = max(ar_bbox(t, ar_font)[3] for t in texts)
 
     def rows(text, lines, ar_cy):
         """(arabic bbox, [(line, baseline_y)]) for one phrase at one anchor."""
         bb = ar_bbox(text, ar_font, (cx, ar_cy))
-        y0 = bb[3] + gap + cap_h
+        y0 = ar_cy + ar_drop + gap + cap_h
         return bb, [(ln, y0 + k * line_h) for k, ln in enumerate(lines)]
 
     def bounds(bb, base):
@@ -558,9 +562,9 @@ def backing_ellipse(lay):
             (y1 - y0) / 2.0 * BACKING["pad_y"])
 
 
-def grade_plate(lay, W, H, vignette, dim, tmp):
-    """The single black plate that seats the type: flat dim, optionally a
-    vignette, plus the backing behind the caption block (live footage runs
+def grade_plate(lay, W, H, vignette, backing, dim, tmp):
+    """The single black plate that seats the type: flat dim, then optionally
+    a vignette and the backing behind the caption block (live footage runs
     brighter than the account's moody grade, and warm-white type over a sunlit
     thobe needs the backing to read at all). Capped so the darkest pixel is
     still footage."""
@@ -570,10 +574,11 @@ def grade_plate(lay, W, H, vignette, dim, tmp):
         combo = ImageChops.add(combo, radial_alpha(
             W, H, W / 2.0, H / 2.0, W * v["rx_frac"], H * v["ry_frac"],
             v["a_center"], v["a_edge"], v["ease"]))
-    bcx, bcy, brx, bry = backing_ellipse(lay)
-    combo = ImageChops.add(combo, radial_alpha(
-        W, H, bcx, bcy, brx, bry,
-        BACKING["a_center"], BACKING["a_edge"], BACKING["ease"]))
+    if backing:
+        bcx, bcy, brx, bry = backing_ellipse(lay)
+        combo = ImageChops.add(combo, radial_alpha(
+            W, H, bcx, bcy, brx, bry,
+            BACKING["a_center"], BACKING["a_edge"], BACKING["ease"]))
     combo = combo.point(lambda a: min(a, GRADE["cap"]))
     black = Image.new("L", (W, H), 0)
     path = os.path.join(tmp, "grade.png")
@@ -581,17 +586,17 @@ def grade_plate(lay, W, H, vignette, dim, tmp):
     return path
 
 
-def signature_card(text, font_path, W, H, tmp, offset=0, k=1):
+def signature_card(text, font_path, W, H, tmp, offset, k, scale):
     """`offset` moves the line vertically only (+ lower / - higher); the
     signature is ALWAYS horizontally centered -- no x knob on purpose.
+    `scale` multiplies the house size.
 
     -> (path, x, y), cropped to its own ink like the caption cards. It is the
     one overlay up for the WHOLE reel, so a full-canvas plate for ~200x27px of
     type would cost the most of any of them: 13.1s -> 10.1s CPU and 371 -> 220
     MB peak RSS on a 23s reel."""
-    font = ImageFont.truetype(font_path,
-                              max(int(12 * k),
-                                  int(min(W, H) * SIGNATURE_SIZE_FRAC)))
+    size = int(min(W, H) * SIGNATURE_SIZE_FRAC * scale)
+    font = ImageFont.truetype(font_path, max(int(12 * k), size))
     bbox = PROBE.textbbox((0, 0), text, font=font)
     ink = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(ink).text(
@@ -612,7 +617,7 @@ def signature_card(text, font_path, W, H, tmp, offset=0, k=1):
 # transition schedule
 # ---------------------------------------------------------------------------
 
-def schedule(phrases, dur, transition):
+def schedule(phrases, dur, transition, lead):
     """One (t_in, d_in, t_out, d_out) per card. Cards change over in fixed
     position and strictly in sequence: the outgoing card fades to nothing over
     half of `transition`, then the incoming card fades up over the other half,
@@ -626,14 +631,20 @@ def schedule(phrases, dur, transition):
             last word;
       0.15  the LAST card starts leaving before its last word ends, so it is
             gone INTO the tail fade rather than cut off by it.
+
+    `lead` brings every later card in that many seconds earlier and moves its
+    predecessor's latest exit with it, so the two fades still never overlap:
+    at 0 a card is half up on its first word, at transition/4 fully up.
     """
     n = len(phrases)
     f = transition / 2.0
     out = []
     for i, ph in enumerate(phrases):
-        t_in = max(0.0, ph["start"] - 0.05) if i == 0 else ph["start"] - f / 2
+        t_in = (max(0.0, ph["start"] - 0.05) if i == 0
+                else ph["start"] - f / 2 - lead)
         t_out = (min(dur - f, ph["end"] - 0.15) if i == n - 1
-                 else min(ph["end"] + 0.02, phrases[i + 1]["start"] - 1.5 * f))
+                 else min(ph["end"] + 0.02,
+                          phrases[i + 1]["start"] - 1.5 * f - lead))
         out.append((t_in, f, t_out, f))
     return out
 
@@ -770,12 +781,15 @@ def render(plan):
               % (p["i"], r["ar_w"], r["en_lines"], p["top"], p["bottom"],
                  p["top"] / float(H), p["bottom"] / float(H)))
 
-    grade_png = grade_plate(lay, W, H, cfg["vignette"], cfg["dim"], tmp)
+    grade_png = grade_plate(lay, W, H, cfg["vignette"], cfg["backing"],
+                            cfg["dim"], tmp)
     sig = (signature_card(cfg["signature"],
                           ENGLISH_FONTS[cfg["english_font"]]["path"], W, H,
-                          tmp, cfg["signature_offset"], geo["k"])
+                          tmp, cfg["signature_offset"], geo["k"],
+                          cfg["signature_scale"])
            if cfg["signature"] else None)
-    sched = schedule(phrases, dur, cfg["caption_transition"])
+    sched = schedule(phrases, dur, cfg["caption_transition"],
+                     cfg["caption_lead"])
 
     fc, in_argv = build_graph(src, dur, crop, W, H, grade_png, rep, sched,
                               sig, portrait)

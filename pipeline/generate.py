@@ -37,7 +37,9 @@ So the normal layout needs none of the three spelled out:
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -139,6 +141,8 @@ DEFAULTS = {
                                  # from the file alone.
 
     "groups": None,              # caption splits -- see --print-schema
+    "recitation": None,          # [[first, last], ...] the span's words in
+                                 # the order SAID -- see --print-schema
 
     "signature": None,           # handle burned bottom-centre, or null/omitted
                                  # for none. `bars` never burns one whatever
@@ -157,6 +161,7 @@ DEFAULTS = {
                                  # signature): + lower / - higher.
                                  # The signature is ALWAYS horizontally
                                  # centered; there is no x knob on purpose.
+    "signature_scale": 1.0,      # x the house 28px signature
 
     # every style ---------------------------------------------------------
     "crop": None,                # {x,y,w,h} source-px window -> the canvas.
@@ -180,6 +185,8 @@ DEFAULTS = {
     "english_caps": True,        # ALL-CAPS English (the reference reels' own
                                  # setting); false sets it as authored
     "vignette": True,            # the grade plate's soft edge darkening
+    "backing": True,             # the soft dark ellipse behind the caption
+                                 # block; false leaves dim + vignette only
     "dim": 0.118,                # flat black over the footage, 0 (untouched)
                                  # to 1 (black). 0.118 = the measured 30/255.
                                  # The backing carries the type's contrast, so
@@ -191,6 +198,9 @@ DEFAULTS = {
                                  # card up to about the end of its last word
                                  # across the 0.16-0.86s breaths measured at
                                  # hujurat-4-5's card boundaries.
+    "caption_lead": 0.0,         # seconds every card after the first comes
+                                 # in earlier, its predecessor's exit with
+                                 # it. 0 = half up on its first word.
     "face_bottom": None,         # vertical only: fraction of the canvas
                                  # height at which the reciter's head box
                                  # ends, measured by crop.py. The caption
@@ -236,6 +246,14 @@ an error rather than a silent no-op.
                                     # Omit and pipeline/align.py measures it
                                     # off the recitation and writes it here.
 
+    recitation: [[0, 6], [5, 13]]   # optional: the span's words in the order
+                                    # SAID, [first, last] 0-based inclusive.
+                                    # A stop and restart (waqf + ibtida') is
+                                    # its own run, aligned and captioned
+                                    # again. Needs groups, which then
+                                    # partition THIS stream and end a card
+                                    # where each run ends.
+
     groups:                         # caption cards, in Arabic word order.
       - n_words: 6                  # n_words must sum EXACTLY over the verse
         english: "Indeed, Allah..." # range's word count -- a mis-split fails
@@ -255,6 +273,7 @@ an error rather than a silent no-op.
     signature_offset: 0             # px: + lower / - higher (vertical and
                                     # horizontal). The signature is ALWAYS
                                     # horizontally centered.
+    signature_scale: 1.0            # x the house signature size
 
     verse_numbers: true             # ayah ornament (default: on for vertical
                                     # and horizontal, off for bars)
@@ -269,8 +288,10 @@ an error rather than a silent no-op.
     #   against, so a *_scale is not silently clipped by it),
     #   english_caps (true = ALL-CAPS, the reference reels' setting),
     #   vignette (true | false), dim (0 untouched .. 1 black; 0.118 house),
+    #   backing (true | false: the dark ellipse behind the caption block),
     #   caption_transition (seconds per card change, half fading the old
-    #   card out, then half fading the new one in; 0.6 house)
+    #   card out, then half fading the new one in; 0.6 house),
+    #   caption_lead (seconds each later card comes in earlier; 0 house)
     # bars style: bar_color ("#RRGGBB" | omit for auto),
     #   grade: {brightness: -0.05, gamma: 1.0, ...} to move the picture
     #   grade for THIS source only (keys: brightness contrast saturation
@@ -702,6 +723,27 @@ def spoken_words(verses, end_words=None):
     return words[:len(words) - last + end_words]
 
 
+def reel_words(verses, cfg):
+    """-> (the words in the order recited, each one's index into
+    spoken_words). The mushaf holds a restarted phrase once; `recitation`
+    lists the words as said, in [first, last] runs, so each utterance of it
+    is aligned and captioned on its own. None says the span once."""
+    words = spoken_words(verses, cfg["ayah_end_words"])
+    if not cfg["recitation"]:
+        return words, list(range(len(words)))
+    index = []
+    for k, (a, b) in enumerate(cfg["recitation"]):
+        if b >= len(words):
+            raise SystemExit("recitation[%d] = [%d, %d] runs past the span's "
+                             "%d words" % (k, a, b, len(words)))
+        index.extend(range(a, b + 1))
+    missing = sorted(set(range(len(words))) - set(index))
+    if missing:
+        raise SystemExit("recitation never says word(s) %s of the span"
+                         % ", ".join(map(str, missing)))
+    return [words[i] for i in index], index
+
+
 # ---------- caption building ------------------------------------------------
 
 def check_group_total(groups, n_words):
@@ -717,19 +759,22 @@ def check_group_total(groups, n_words):
             % (total, n_words))
 
 
-def apply_groups(word_timestamps, words, groups, final_end):
+def apply_groups(word_timestamps, words, groups, final_end, word_index):
     """Time config-supplied semantic groups into index-aligned
-    (arabic, english) caption lists, after check_group_total."""
+    (arabic, english) caption lists, after check_group_total. `word_index`
+    maps each of `words` to the span (reel_words)."""
     check_group_total(groups, len(word_timestamps))
 
     arabic, english, i = [], [], 0
     for g in groups:
-        ts = word_timestamps[i:i + g["n_words"]]
+        j = i + g["n_words"]
+        ts = word_timestamps[i:j]
         span = {"start": ts[0]["start"], "end": ts[-1]["end"]}
-        arabic.append({**span, "text": " ".join(words[i:i + g["n_words"]]),
-                       "line_split": g.get("line_split")})
+        arabic.append({**span, "text": " ".join(words[i:j]),
+                       "line_split": g.get("line_split"),
+                       "last_word": word_index[j - 1]})
         english.append({**span, "text": g.get("english", "")})
-        i += g["n_words"]
+        i = j
     return _fill_gaps(arabic, english, final_end)
 
 
@@ -749,7 +794,7 @@ def auto_group(word_timestamps, words, verses, final_end,
             arabic.append({"start": current[0][1]["start"],
                            "end": current[-1][1]["end"],
                            "text": " ".join(w for w, _ in current),
-                           "line_split": None})
+                           "line_split": None, "last_word": i})
             current = []
 
     word_verse = [v for v in verses
@@ -946,17 +991,16 @@ def verse_end_marker(ayah_num):
 def append_verse_numbers(arabic, verses):
     """Append each ayah's verse-number ornament to the caption that ends that
     ayah, matching printed Qur'an convention. Display text only, after
-    alignment -- the ornament is never spoken."""
+    alignment -- the ornament is never spoken. Keyed on each card's own
+    `last_word`, so a suppressed card cannot shift the ones after it."""
     ends, seen = {}, 0
     for v in verses:
         seen += len(quran.display_words(v["text_uthmani"]))
-        ends[seen] = v["ayah"]
-    consumed = 0
+        ends[seen - 1] = v["ayah"]
     for cap in arabic:
-        consumed += len(cap["text"].split())
-        if consumed in ends:
+        if cap["last_word"] in ends:
             cap["text"] = "%s %s" % (cap["text"],
-                                     verse_end_marker(ends[consumed]))
+                                     verse_end_marker(ends[cap["last_word"]]))
     return arabic
 
 
@@ -1024,7 +1068,8 @@ def load_config(path):
 
 
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
 
 
 def check_shapes(cfg, path):
@@ -1057,9 +1102,17 @@ def check_shapes(cfg, path):
     if cfg["bar_color"] is not None and not re.fullmatch(
             r"#?[0-9A-Fa-f]{6}", str(cfg["bar_color"])):
         bad("bar_color must be \"#RRGGBB\", not %r" % cfg["bar_color"])
+    if not isinstance(cfg["backing"], bool):
+        bad("backing must be true or false, not %r" % (cfg["backing"],))
     if not (_num(cfg["caption_transition"]) and cfg["caption_transition"] > 0):
         bad("caption_transition must be seconds > 0, not %r"
             % (cfg["caption_transition"],))
+    if not (_num(cfg["caption_lead"]) and cfg["caption_lead"] >= 0):
+        bad("caption_lead must be seconds >= 0, not %r"
+            % (cfg["caption_lead"],))
+    if not (_num(cfg["signature_scale"]) and cfg["signature_scale"] > 0):
+        bad("signature_scale must be a number > 0, not %r"
+            % (cfg["signature_scale"],))
     n = cfg["ayah_end_words"]
     if n is not None:
         s, a1 = cfg["surah"], cfg["ayah_end"]
@@ -1070,6 +1123,15 @@ def check_shapes(cfg, path):
         if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= last:
             bad("ayah_end_words must be 1..%d for %s:%s, not %r"
                 % (last, s, a1, n))
+    rec = cfg["recitation"]
+    if rec is not None and (not isinstance(rec, list) or not rec or not all(
+            isinstance(r, list) and len(r) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in r)
+            and 0 <= r[0] <= r[1] for r in rec)):
+        bad("recitation must be a list of [first, last] 0-based word "
+            "indices with first <= last, not %r" % (rec,))
+    if rec and not cfg["groups"]:
+        bad("recitation needs groups: automatic grouping says the span once")
     for key in ("groups", "nudge", "suppress"):
         if cfg[key] is not None and not isinstance(cfg[key], list):
             bad("%s must be a list, not %r" % (key, cfg[key]))
@@ -1093,8 +1155,19 @@ def check_shapes(cfg, path):
                 "(got %r)" % (i, "1..%d for a %d-word card" % (n - 1, n)
                               if n > 1 else "a 1-word card cannot split", ls))
     if cfg["groups"] and cfg["surah"] is not None:
-        check_group_total(cfg["groups"], len(spoken_words(
-            fetch_verses(*resolve_span(cfg, [])), cfg["ayah_end_words"])))
+        check_group_total(cfg["groups"], len(reel_words(
+            fetch_verses(*resolve_span(cfg, [])), cfg)[0]))
+    if rec:
+        # A run ends where he stopped: a card across it would show both
+        # sides of the restart at once.
+        card_ends = set(itertools.accumulate(
+            g["n_words"] for g in cfg["groups"]))
+        crossed = [k for k, end in enumerate(itertools.accumulate(
+            b - a + 1 for a, b in rec)) if end not in card_ends]
+        if crossed:
+            bad("a card runs across the stop after recitation run(s) %s: "
+                "end a group where each run ends"
+                % ", ".join(map(str, crossed)))
     for i, nd in enumerate(cfg["nudge"] or []):
         if not isinstance(nd, dict):
             bad("nudge[%d] must be a mapping, not %r" % (i, nd))
@@ -1212,7 +1285,10 @@ def run_config(config_path, output_override=None, vertical=False,
           % (quran.surah_name(surah), surah, a0, a1))
 
     verses = fetch_verses(surah, a0, a1)
-    words = spoken_words(verses, cfg["ayah_end_words"])
+    words, word_index = reel_words(verses, cfg)
+    if cfg["recitation"]:
+        print("      recitation: %d runs, %d words said"
+              % (len(cfg["recitation"]), len(words)))
 
     if forced:
         print("[4/6] Using forced alignment (pipeline/align.py)...")
@@ -1225,7 +1301,7 @@ def run_config(config_path, output_override=None, vertical=False,
     if cfg.get("groups"):
         print("      %d config groups" % len(cfg["groups"]))
         arabic, english = apply_groups(stamps, words, cfg["groups"],
-                                       info["duration"])
+                                       info["duration"], word_index)
     else:
         print("      no groups in config -- automatic grouping (draft quality)")
         arabic, english = auto_group(stamps, words, verses, info["duration"])

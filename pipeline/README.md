@@ -32,11 +32,11 @@ tests/          graph_parity.py (bars goldens), gpu_parity.py (render_gpu's
 
 ## Config
 
-`python3 pipeline/generate.py --print-schema` is the schema; the make-post skill has an annotated example. Rules: Uthmani by word index (no model-typed Arabic); unknown key = error, inside `groups`/`nudge` entries too; group sums must partition the span. `--verify-only` prints the verification block (every card vs Saheeh + Taqi) and stops — a split check costs seconds instead of a render.
+`python3 pipeline/generate.py --print-schema` is the schema; the make-post skill has an annotated example. Rules: Uthmani by word index (no model-typed Arabic); unknown key = error, inside `groups`/`nudge` entries too; group sums must partition the span, or its `recitation:` stream. `--verify-only` prints the verification block (every card vs Saheeh + Taqi) and stops — a split check costs seconds instead of a render.
 
 ## Stages
 
-**align.py** — `trim:` head is measured (0.12s before the first word); hand-set trim is reported, never moved; tail keeps 0.30s. With no `trim:` it aligns the whole source and writes the window back; with no span it identifies one from Whisper and writes it back too. Both only when the source is roughly the reel. Takes several configs at once (`sources/<id>/*.yaml`), sharing the model load. Without `whisper.json` an ibtidāʾ restart goes unrepaired.
+**align.py** — `trim:` head is measured (0.12s before the first word); hand-set trim is reported, never moved; tail keeps 0.30s. With no `trim:` it aligns the whole source and writes the window back; with no span it identifies one from Whisper and writes it back too. Both only when the source is roughly the reel. Takes several configs at once (`sources/<id>/*.yaml`), sharing the model load. Without `whisper.json` an ibtidāʾ restart goes unrepaired, unless `recitation:` names it.
 
 Reusing a sidecar requires both its recorded trim and its exact stored mushaf words to match. `align.stale_note` re-aligns a named span with changed or missing words without `--force`, even at the same word count; `generate.load_forced_alignment` refuses it and asks for re-alignment.
 

@@ -140,11 +140,14 @@ def text_graph(src, style, portrait, crop, x_offset, face_bottom, tmp):
     sub = os.path.join(tmp, "text")
     os.makedirs(sub, exist_ok=True)
     rep = RT.draw_layers(lay, W, H, os.path.join(sub, "overlays"))
-    grade = RT.grade_plate(lay, W, H, cfg["vignette"], cfg["dim"], sub)
+    grade = RT.grade_plate(lay, W, H, cfg["vignette"], cfg["backing"],
+                           cfg["dim"], sub)
     sig = RT.signature_card(cfg["signature"],
                             RT.ENGLISH_FONTS[cfg["english_font"]]["path"],
-                            W, H, sub, 0, geo["k"])
-    sched = RT.schedule(ph, WINDOW, cfg["caption_transition"])
+                            W, H, sub, cfg["signature_offset"], geo["k"],
+                            cfg["signature_scale"])
+    sched = RT.schedule(ph, WINDOW, cfg["caption_transition"],
+                        cfg["caption_lead"])
     fc, argv = RT.build_graph(src, WINDOW, crop, W, H, grade, rep, sched, sig,
                               geo["k"] != 1)
     return fc, argv, {}

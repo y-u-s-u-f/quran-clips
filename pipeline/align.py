@@ -333,9 +333,9 @@ def stale_note(out_path, cfg):
             abs(a - b) <= 0.01 for a, b in zip(was, now) if a is not None):
         if cfg["surah"] is None or [
                 w.get("w") for w in data.get("words") or []] == \
-                generate.spoken_words(
+                generate.reel_words(
                     generate.fetch_verses(*generate.resolve_span(cfg, [])),
-                    cfg["ayah_end_words"]):
+                    cfg)[0]:
             return None
         return "stale (the span's words changed), re-aligning"
     return "stale (trim %s -> %s), re-aligning" % (
@@ -398,7 +398,7 @@ def align(config_path, force=False):
             generate.require_whisper(cfg), t0, t1)
     surah, a0, a1 = generate.resolve_span(cfg, asr_words)
     verses = generate.fetch_verses(surah, a0, a1)
-    words = generate.spoken_words(verses, cfg["ayah_end_words"])
+    words = generate.reel_words(verses, cfg)[0]
     if cfg["groups"] and cfg["surah"] is None:
         generate.check_group_total(cfg["groups"], len(words))
 
@@ -437,8 +437,9 @@ def align(config_path, force=False):
                          "cannot map 1:1" % (len(results), len(words)))
 
     # Before the auto-trim shift below, while `results` and the transcript
-    # still share the alignment window's clock.
-    if os.path.exists(cfg["whisper"]):
+    # still share the alignment window's clock. A `recitation` aligns each
+    # restart as its own words, so there is nothing to repair.
+    if os.path.exists(cfg["whisper"]) and not cfg["recitation"]:
         for k, was, now in apply_repeats(results,
                                          find_repeats(cfg["whisper"], t0, t1),
                                          words):
