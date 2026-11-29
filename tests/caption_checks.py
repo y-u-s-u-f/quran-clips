@@ -25,6 +25,16 @@ class CaptionChecks(unittest.TestCase):
             self.assertEqual(len({p["english"][0][1]
                                   for p in lay["phrases"]}), 1, style)
 
+    def test_ornaments_survive_a_suppressed_card(self):
+        stamps = [{"start": float(i), "end": i + 0.8}
+                  for i in range(len(WORDS))]
+        arabic, english = G.apply_groups(
+            stamps, WORDS, [{"n_words": n} for n in (4, 2, 4, 5)], 15.0)
+        arabic, _ = G.suppress_windows(arabic, english, [[4.0, 6.0]])
+        arabic = G.append_verse_numbers(arabic, G.fetch_verses(112, 1, 4))
+        self.assertEqual([c["text"].split()[-1] for c in arabic],
+                         [G.verse_end_marker(a) for a in (1, 3, 4)])
+
 
 if __name__ == "__main__":
     unittest.main()

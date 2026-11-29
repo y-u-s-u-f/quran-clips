@@ -724,12 +724,13 @@ def apply_groups(word_timestamps, words, groups, final_end):
 
     arabic, english, i = [], [], 0
     for g in groups:
-        ts = word_timestamps[i:i + g["n_words"]]
+        j = i + g["n_words"]
+        ts = word_timestamps[i:j]
         span = {"start": ts[0]["start"], "end": ts[-1]["end"]}
-        arabic.append({**span, "text": " ".join(words[i:i + g["n_words"]]),
-                       "line_split": g.get("line_split")})
+        arabic.append({**span, "text": " ".join(words[i:j]),
+                       "line_split": g.get("line_split"), "last_word": j - 1})
         english.append({**span, "text": g.get("english", "")})
-        i += g["n_words"]
+        i = j
     return _fill_gaps(arabic, english, final_end)
 
 
@@ -749,7 +750,7 @@ def auto_group(word_timestamps, words, verses, final_end,
             arabic.append({"start": current[0][1]["start"],
                            "end": current[-1][1]["end"],
                            "text": " ".join(w for w, _ in current),
-                           "line_split": None})
+                           "line_split": None, "last_word": i})
             current = []
 
     word_verse = [v for v in verses
@@ -946,17 +947,16 @@ def verse_end_marker(ayah_num):
 def append_verse_numbers(arabic, verses):
     """Append each ayah's verse-number ornament to the caption that ends that
     ayah, matching printed Qur'an convention. Display text only, after
-    alignment -- the ornament is never spoken."""
+    alignment -- the ornament is never spoken. Keyed on each card's own
+    `last_word`, so a suppressed card cannot shift the ones after it."""
     ends, seen = {}, 0
     for v in verses:
         seen += len(quran.display_words(v["text_uthmani"]))
-        ends[seen] = v["ayah"]
-    consumed = 0
+        ends[seen - 1] = v["ayah"]
     for cap in arabic:
-        consumed += len(cap["text"].split())
-        if consumed in ends:
+        if cap["last_word"] in ends:
             cap["text"] = "%s %s" % (cap["text"],
-                                     verse_end_marker(ends[consumed]))
+                                     verse_end_marker(ends[cap["last_word"]]))
     return arabic
 
 
