@@ -21,10 +21,9 @@ wrapping to two lines and stroking the Allah macron) it builds
 and three of them again off a BT.601 or a full-range source (CASES),
 renders each to raw yuv420p frames and compares every frame's md5 with
 tests/golden/gpu-<case>.framemd5 -- exact, no tolerance -- and the colour
-tags render_gpu reports with the header's. `--ffmpeg` compares with a live
-ffmpeg render of the same graph instead: render_gpu ports ffmpeg 9.0.2, and
-9.1 changed swscale's output (todo.md), so only a 9.0.2 build (QC_FFMPEG)
-matches it frame for frame.
+tags render_gpu reports with the header's. Every frame of every golden is
+identical to ffmpeg 9.1's own render of the same graph, and the tags to its
+last frame's: `--ffmpeg` checks exactly that, against a live render.
 
 The footage is committed (tests/golden/source-<tags>.mp4: testsrc2 at
 30000/1001 with B-frames, so the edit list and the fps mapping are
@@ -72,9 +71,10 @@ ENGLISH = ["There has certainly come to you a Messenger",
            "concerned over you"]
 PORTRAIT_CROP = {"x": 656, "y": 0, "w": 608, "h": 1080}
 STILLS = (120, 240)          # 4s and 8s: each of the two cards fully up
-# ffmpeg 9.1's stills sit 54.7-65.2 dB from render_gpu's over every case; on
-# horizontal-landscape a 1px caption shift reads 41.7 dB, 4px 32.1, a dropped
-# English line 29.1, a BT.601 source in a BT.709 case 28.2.
+# ffmpeg 9.1 matches these stills exactly, and 9.0.2's chroma siting sits
+# 54.7-65.2 dB from them over every case; on horizontal-landscape a 1px
+# caption shift reads 41.8 dB, 4px 32.1, a dropped English line 29.1, a
+# BT.601 source in a BT.709 case 28.2.
 STILL_DB = 45
 
 

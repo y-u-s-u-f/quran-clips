@@ -387,6 +387,13 @@ def trim_media(path, start, end, thumb=False):
     cmd += ["-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p"]
     cmd += (["-vf", "scale=32:-2", "-preset", "ultrafast"] if thumb
             else ["-preset", "veryfast", "-crf", "10"])
+    # render_gpu reads left siting only. Both sides are named: before 9.1,
+    # ffmpeg's scale ignores the frame's own.
+    loc = run([FFPROBE, "-v", "error", "-select_streams", "v:0",
+               "-show_entries", "stream=chroma_location", "-of", "csv=p=0",
+               src]).stdout.strip()
+    if not thumb and loc not in ("left", "unspecified", ""):
+        cmd += ["-vf", "scale=in_chroma_loc=%s:out_chroma_loc=left" % loc]
     cmd += ["-c:a", "aac", "-b:a", "192k"]
     key = [(p, os.stat(p).st_size, os.stat(p).st_mtime_ns)
            for p in (src, shutil.which(FFMPEG) or FFMPEG)] + cmd

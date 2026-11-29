@@ -16,5 +16,4 @@
 - [ ] English search in `quran.py` (`en.sahih`, `en.taqi`, word glosses).
 - [ ] Bars reels with heat on are BT.601-converted but tagged matrix unspecified (`render_common.mux`), which most players read as BT.709 for HD. Tag it smpte170m, or tag the baked layers so the graph stays BT.709: an owner look decision, checked on a phone.
 - [ ] Delivered mp4s carry edit lists (video media_time 1280, AAC 1024 priming; hujurat-4-5). Check Instagram's and Facebook's ingest keeps A/V in sync with them.
-- [ ] render_gpu ports ffmpeg 9.0.2's swscale, and 9.1 changed its output: every scale and RGB <-> YUV conversion differs (54.7-65.2 dB on gpu_parity's stills). `gpu_parity.py --ffmpeg` and input_parity's render_gpu cases match only a 9.0.2 build (`QC_FFMPEG`) until render_gpu ports 9.1's.
 - [ ] HDR sources (BT.2020 PQ/HLG, phone footage) render untone-mapped and keep their tags, as an ffmpeg render did: the 8-bit cut is HDR-coded, so the reel plays as HDR where the player honours it. Tone-mapping to SDR BT.709 is an owner look decision, checked on a phone.

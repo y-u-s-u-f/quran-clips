@@ -5,7 +5,7 @@
 tests/gpu_parity.py pins every style off one well-behaved source. This runs
 the same graphs (its builders, its WINDOW) off the sources that took
 render_gpu down a different path, and compares every frame and the colour
-tags with ffmpeg 9.0.2's own render of the graph -- exact, no tolerance:
+tags with ffmpeg 9.1's own render of the graph -- exact, no tolerance:
 
     cover      no crop, --vertical: 1280x720 and 1920x800 cover-scale to an
                odd width, so swscale's packed RGBA forces full chroma
@@ -14,6 +14,7 @@ tags with ffmpeg 9.0.2's own render of the graph -- exact, no tolerance:
     offset     a container start of 0.2s (`-output_ts_offset`), which
                ffmpeg's input takes to 0; bars ends a frame early on it
     hlg        BT.2020 HLG 10-bit HEVC, through generate.trim_media
+    topleft    top-left chroma siting, which trim_media converts to left
 
 then runs generate.run_config end to end with no `trim:` off the sources
 AVFoundation cannot read (H.264 in MKV, VP9 in WebM, AV1 in mp4): each must
@@ -22,10 +23,9 @@ no-`trim:` config also runs --verify-only, whose verification block must be
 the full render's.
 
 Nothing is golden here, so nothing is blessed: a failure is render_gpu
-leaving ffmpeg's arithmetic. render_gpu ports ffmpeg 9.0.2, so only that
-build (QC_FFMPEG) matches exactly: 9.1 changed swscale (todo.md). On macOS
-the H.264 MKV renders once more on the ffmpeg path every other system
-renders on; off macOS only the end-to-end runs exist, all on that path.
+leaving ffmpeg's arithmetic. On macOS the H.264 MKV renders once more on
+the ffmpeg path every other system renders on; off macOS only the
+end-to-end runs exist, all on that path.
 """
 import contextlib
 import io
@@ -87,6 +87,12 @@ def hlg(tmp):
     return G.trim_media(src, 0.0, None)
 
 
+def topleft(tmp):
+    src = make(tmp, "topleft.mp4", "1920x1080",
+               X264 + BT709 + ["-chroma_sample_location", "topleft"])
+    return G.trim_media(src, 0.0, None)
+
+
 ODD_CROP = {"x": 41, "y": 21, "w": 1101, "h": 619}
 ODD_PORTRAIT = {"x": 40, "y": 20, "w": 405, "h": 719}
 
@@ -125,6 +131,7 @@ CASES = [
      text("horizontal", False, P.GP.CROP)),
     ("hlg-horizontal", hlg, text("horizontal", False, P.GP.CROP)),
     ("hlg-bars-portrait", hlg, lambda s, t: P.bars_graph(s, True, t)),
+    ("topleft-horizontal", topleft, text("horizontal", False, None)),
 ]
 
 # (name, file, encoder argv, -vf): sources only ffmpeg decodes here, and a
