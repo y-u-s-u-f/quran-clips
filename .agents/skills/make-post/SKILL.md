@@ -23,7 +23,7 @@ python3 pipeline/before_after.py sources/<id>/<reel>.yaml   # ONLY if asked: "be
 python3 pipeline/publish.py reels/<reel>.mp4      # ONLY if asked
 ```
 
-- Skip transcribe only when you know the verses AND the reciter never restarts a phrase: without `whisper.json` align.py cannot repair an ibtidāʾ restart, and the card silently opens late.
+- Skip transcribe only when you know the verses AND the reciter never restarts a phrase, or `recitation:` names every restart: without `whisper.json` align.py cannot repair an ibtidāʾ restart, and the card silently opens late.
 - Name the span in the config. Omitted, align.py identifies it from Whisper and writes it back beside `trim:` — reliable only on a short source; check what it wrote.
 - `captions.srt` is the cheapest span finder: dedupe rolling windows (keep each block's last line). Timings are ±1–2s — enough to pick a span, never to `trim:`.
 - Open `/tmp/<reel>-crop.png` and look, every time: every solve rewrites it, an EMPTY shot included, and the per-reel name keeps another reel's frame out of it. crop.py's guards check its own numbers against each other, not whether it found a real face.
@@ -47,10 +47,12 @@ groups:
     english: "..."                # vertical + horizontal; bars is Arabic-only
     line_split: 2                 # bars only; omit = auto
 # crop:, x_offset:, face_bottom: are written by crop.py --write
-# optional: ayah_end_words (recitation stops mid-ayah), suppress, nudge,
-#   verse_numbers, y_offset, signature_offset,
+# optional: ayah_end_words (recitation stops mid-ayah), recitation (stop +
+#   restart: the words in the order said), suppress, nudge,
+#   verse_numbers, y_offset, signature_offset, signature_scale,
 #   arabic_font, english_font, arabic_scale, english_scale, text_width_frac,
-#   english_caps, vignette, dim, caption_transition, bar_color, grade, fx
+#   english_caps, vignette, backing, dim, caption_transition, caption_lead,
+#   bar_color, grade, fx
 ```
 
 Unknown keys are refused inside `groups` (`n_words english line_split`) and `nudge` (`group start end`) entries too, as are bad shapes (`trim`, `crop`, fonts, `line_split` outside `1..n_words-1`, `ayah_end_words` without `surah` + `ayah_end` or outside 1 to the ayah's word count).
@@ -81,7 +83,7 @@ Per style: `vertical` (1080×1920) needs `crop:` + `face_bottom:` — generate r
 
 **Trim / the opening word.** Open ON the first word. Auto-trim (omit `trim:`) is only safe when the source is roughly the reel; on a long recording it returns valid JSON while a trailing word is captured, and the only tell is a collapsed score. So: rough span from captions/whisper → hand `trim:` → read the scores (low mid-phrase madd is normal) → re-bound. Hand-set trim is never moved; align prints the head gap and calls out >0.25s. Also hand-set for deliberate excerpts and second takes. Haram audio has no true silence (~−35dB floor): find boundaries by RMS envelope dips (0.4–0.9s at −27…−34dB against speech ~−11dB), not `silencedetect`.
 
-**Restarted phrase (ibtidāʾ).** Every mushaf word stays in `groups` once — never repeat the phrase as a second group (the counts must partition the span, so a duplicate is refused), and there is no way to time two identical cards. Give the restarted phrase its own group instead: align.py finds the restart from consecutive identical Whisper segments, moves that group's opening word back onto the FIRST utterance and prints it, so the one card spans both attempts. Whisper sometimes collapses a restart into one long word — scan align output for duration outliers (3.1s beside 0.7–1.2s neighbours) before concluding there was none. Check the card start against the envelope before reaching for `nudge:` (0-based indices).
+**Restarted phrase (ibtidāʾ).** Without `recitation:`, every mushaf word stays in `groups` once — never repeat the phrase as a second group (the counts must partition the span, so a duplicate is refused). Give the restarted phrase its own group instead: align.py finds the restart from consecutive identical Whisper segments, moves that group's opening word back onto the FIRST utterance and prints it, so the one card spans both attempts. Whisper sometimes collapses a restart into one long word — scan align output for duration outliers (3.1s beside 0.7–1.2s neighbours) before concluding there was none. When the restart does not begin on a card boundary, or each utterance needs its own card, set `recitation:` to the words in the order said, as `[first, last]` 0-based runs over the span: `[[0, 12], [11, 14]]` stops after word 12 and restarts at 11. `groups` then partition that stream and end a card where each run ends, and align.py aligns the repeat as its own words, with no Whisper repair. Check the card start against the envelope before reaching for `nudge:` (0-based indices).
 
 **crop.py boxed a shoulder.** A draped, hooded or turned head can box clean and confident (fy=0.275) and still be wrong; bowed posture fails differently. Look at the annotation. Hand-solve by measuring crown / body / congregation / graphics over several frames: face centre at **0.275 of the window height** (`FACE_Y`), crown kept in frame. For `x_offset`, match the outer margins, or centre him in the free space if he runs off the edge — `(f-0.5)*1920`. For `face_bottom`, where his head box ends as a fraction of canvas height.
 

@@ -27,6 +27,30 @@ class ConfigChecks(unittest.TestCase):
                     align.align(str(path))
             self.assertEqual(path.read_text(), raw)
 
+    def test_reel_keys_refused_at_load(self):
+        span = "surah: 112\nayah_end: 4\n"
+        rec = span + "recitation: [[0, 6], [5, 14]]\n"
+        with tempfile.TemporaryDirectory(prefix="zzreva-config-") as tmp:
+            path = pathlib.Path(tmp) / "zzreva-keys.yaml"
+            for raw, msg in (
+                    ("backing: 'false'\n", "backing must be true or false"),
+                    ("caption_lead: .inf\n", "caption_lead must be"),
+                    ("signature_scale: 0\n", "signature_scale must be"),
+                    (rec, "recitation needs groups"),
+                    (span + "recitation: [[0, 15]]\ngroups: [{n_words: 16}]\n",
+                     "runs past the span's 15 words"),
+                    (span + "recitation: [[0, 5], [7, 14]]\n"
+                     "groups: [{n_words: 14}]\n", r"never says word\(s\) 6"),
+                    (rec + "groups: [{n_words: 4}, {n_words: 4}, "
+                     "{n_words: 9}]\n", r"after recitation run\(s\) 0")):
+                path.write_text(raw)
+                with self.subTest(msg), self.assertRaisesRegex(SystemExit,
+                                                               msg):
+                    G.load_config(str(path))
+            path.write_text(rec + "groups: [{n_words: 7}, {n_words: 10}]\n")
+            self.assertEqual(G.load_config(str(path))["recitation"],
+                             [[0, 6], [5, 14]])
+
 
 if __name__ == "__main__":
     unittest.main()
