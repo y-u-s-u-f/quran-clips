@@ -315,8 +315,9 @@ def run(cmd, **kw):
 def part_file(path):
     """Yield a pid-tagged part path to write `path`'s bytes to; rename it
     into place only if the block completes, and remove it either way. The
-    media caches (trim, heat, snow) are keyed by name alone, so a file that
-    exists must be complete -- and a producer killed from outside (^C, a
+    delivered reel must never be half a file, and the media caches (trim,
+    heat, snow) are keyed by name alone, so a file that exists must be
+    complete -- and a producer killed from outside (^C, a
     timeout, the OOM killer) never reaches a cleanup line of its own, leaving
     a truncated mp4 every later run would load as a valid short input. The
     pid goes BEFORE the extension: ffmpeg picks its muxer off the suffix."""
@@ -990,7 +991,8 @@ def load_config(path):
     except ImportError:
         sys.exit("PyYAML not available -- run install.py, which builds "
                  "tools/render-venv")
-    raw = yaml.safe_load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
     if not isinstance(raw, dict):
         raise SystemExit("config %s is not a YAML mapping" % path)
     unknown = sorted(set(raw) - set(DEFAULTS))

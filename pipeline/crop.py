@@ -343,6 +343,7 @@ def annotate(path, s, m, style, W, out):
     else:
         c0 = x + (s["cap"] - cap / 2.0) * w
         rect(c0, y + 0.3 * h, c0 + cap * w, y + 0.7 * h, (80, 160, 255))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     im.save(out)
     print("annotate: %s" % out)
 

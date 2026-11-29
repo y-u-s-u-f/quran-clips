@@ -8,10 +8,11 @@ Standard library only, so it runs on any python3 (`python` on Windows).
 What it does, in order:
   1. checks the system tools (ffmpeg, ffprobe, yt-dlp -- as QC_FFMPEG /
      QC_FFPROBE / QC_YT_DLP resolve, like every script); on Windows winget
-     installs a missing one
+     installs a missing one. A yt-dlp over 60 days old is a warning
   2. builds tools/render-venv -- PyYAML + a Pillow whose RAQM does Arabic
-     shaping (falls back to --system-site-packages when the pip wheel's
-     Pillow lacks RAQM but this python's has it)
+     shaping (on Windows with MSYS2's FriBiDi; falls back to
+     --system-site-packages when the pip wheel's Pillow lacks RAQM but this
+     python's has it)
   3. builds tools/asr-venv -- the Whisper backend transcribe.py picks
      (QC_ASR_BACKEND overrides, read from the shell or .env like every
      script reads it)
@@ -25,21 +26,29 @@ What it does, in order:
 
 The extra venvs exist so whisper's and torch's dependency trees can NEVER
 be installed into the interpreter that renders Arabic: without RAQM, every
-caption silently renders unjoined. A venv whose interpreter is gone (its
-python upgraded away) is rebuilt from scratch.
+caption silently renders unjoined. A venv whose interpreter does not start
+(its python upgraded away) is rebuilt from scratch.
 """
 import argparse
+import datetime
+import hashlib
+import io
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tarfile
+import urllib.request
 import venv
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "pipeline"))
-# Even the configuration reader's import must leave a fresh checkout alone.
-sys.dont_write_bytecode = "--check" in sys.argv[1:]
+if "--check" in sys.argv[1:]:
+    # Even the configuration reader's import, and every venv's import check,
+    # must leave the checkout and the venvs alone.
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 import generate as G  # noqa: E402  (stdlib + quran.py only at import)
 import transcribe  # noqa: E402
 
@@ -50,12 +59,34 @@ RAQM = ("from PIL import features; import sys; "
 WINGET = {"ffmpeg": "Gyan.FFmpeg", "ffprobe": "Gyan.FFmpeg",
           "yt-dlp": "yt-dlp.yt-dlp"}
 WINGET_RAN = set()
+# Pillow's wheels load FriBiDi at runtime, and Windows has none. MSYS2's
+# builds are standalone DLLs (KERNEL32 + the UCRT), signatures checked
+# 2026-11-28; a 404 means MSYS2 dropped the release: pin the current one.
+FRIBIDI = {
+    "AMD64": ("ucrt64/mingw-w64-ucrt-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst",
+              "4837d3626349c617aaa2db3d116f9b7ea208b11644f507a6a83eab36bb3ac920"),
+    "ARM64": ("clangarm64/"
+              "mingw-w64-clang-aarch64-fribidi-1.0.18-1-any.pkg.tar.zst",
+              "5050f91ea0874be8da8f25f547ce17182dde67460f991f0526ce7cfab841efe8"),
+}
+# YouTube breaks old builds within weeks: 2026.07.04 failed every fetch in
+# 2026-11, where 2026.11.23 fetched.
+YTDLP_MAX_AGE = 60
 
 
 def runs(py, code):
     """True when `py` exists and runs `code` cleanly."""
     return os.path.exists(py) and subprocess.run(
         [py, "-c", code], capture_output=True).returncode == 0
+
+
+def output(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+
+
+def version(py):
+    return output(py, "-c",
+                  "import platform; print(platform.python_version())")
 
 
 def pip(py, *args):
@@ -67,7 +98,7 @@ def mkvenv(name, system_site=False):
     """tools/<name>-venv's interpreter, creating the venv when it has none
     (or afresh over this python's site-packages)."""
     py = G.venv_python(name)
-    if os.path.exists(py) and not system_site:
+    if runs(py, "") and not system_site:
         return py
     path = os.path.join(ROOT, "tools", name + "-venv")
     print("  creating %s" % os.path.relpath(path, ROOT))
@@ -92,6 +123,46 @@ def winget(pkg):
         os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links")
 
 
+def ytdlp_age(ytdlp):
+    """Days since this yt-dlp's release (its version is the date); 0 when
+    the version is no date."""
+    try:
+        return (datetime.date.today() - datetime.date(
+            *map(int, output(ytdlp, "--version").split(".")[:3]))).days
+    except (TypeError, ValueError):
+        return 0
+
+
+def fribidi(rpy):
+    """Windows: MSYS2's FriBiDi DLL into tools/fribidi, loaded by a .pth at
+    every start of the render venv, so Pillow's LoadLibrary("libfribidi-0")
+    finds it already loaded. -> None, or why it failed."""
+    url, sha = FRIBIDI.get(platform.machine(), (None, None))
+    if not url:
+        return "no MSYS2 build for %s" % platform.machine()
+    if sys.version_info < (3, 14):
+        return "unpacking MSYS2's .tar.zst needs Python 3.14+"
+    try:
+        data = urllib.request.urlopen("https://repo.msys2.org/mingw/" + url,
+                                      timeout=60).read()
+        if hashlib.sha256(data).hexdigest() != sha:
+            return "%s does not match its pinned SHA-256" % url
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:zst") as t:
+            dll = t.extractfile(next(
+                m for m in t if m.name.endswith("/libfribidi-0.dll"))).read()
+    except (OSError, tarfile.TarError, StopIteration) as e:
+        return "%s: %r" % (url, e)
+    path = os.path.join(ROOT, "tools", "fribidi", "libfribidi-0.dll")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(dll)
+    site = output(rpy, "-c",
+                  "import sysconfig; print(sysconfig.get_path('purelib'))")
+    with open(os.path.join(site, "fribidi.pth"), "w") as f:
+        f.write("import ctypes, os; os.path.exists(%r) and ctypes.CDLL(%r)\n"
+                % (path, path))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true",
@@ -99,12 +170,12 @@ def main():
     a = ap.parse_args()
     install = not a.check
     sys.stdout.reconfigure(line_buffering=True)
-    ok, bad = [], []
+    ok, warn, bad = [], [], []
 
     # -----------------------------------------------------------------------
     print("== system tools")
-    ok.append("python3      %s (%s)" % (sys.executable,
-                                        platform.python_version()))
+    ok.append("python3      %s (%s; builds new venvs)"
+              % (sys.executable, platform.python_version()))
     ffmpeg = None
     for tool, key in (("ffmpeg", "QC_FFMPEG"), ("ffprobe", "QC_FFPROBE"),
                       ("yt-dlp", "QC_YT_DLP")):
@@ -117,6 +188,11 @@ def main():
             ffmpeg = path
         if path:
             ok.append("%-12s %s" % (tool, path))
+            age = ytdlp_age(path) if tool == "yt-dlp" else 0
+            if age > YTDLP_MAX_AGE:
+                warn.append("yt-dlp is %d days old -- YouTube breaks old "
+                            "builds and every fetch fails. Upgrade it: "
+                            "yt-dlp -U, or your package manager" % age)
             continue
         miss = "not found" if cmd == tool else "%s not found" % cmd
         pkg = "ffmpeg" if tool == "ffprobe" else tool
@@ -142,6 +218,10 @@ def main():
         rpy = mkvenv("render")
         runs(rpy, "import yaml") or pip(rpy, "pyyaml")
         runs(rpy, RAQM) or pip(rpy, "--upgrade", "pillow")
+        if WINDOWS and not runs(rpy, RAQM):
+            why = fribidi(rpy)
+            if why:
+                print("  FriBiDi: " + why)
         if not runs(rpy, RAQM) and runs(sys.executable, RAQM):
             # the pip wheel's Pillow lacks RAQM but this python's has it:
             # rebuild the venv over its site-packages and keep that Pillow
@@ -150,12 +230,13 @@ def main():
             rpy = mkvenv("render", system_site=True)
             pip(rpy, "pyyaml")
     if runs(rpy, RAQM) and runs(rpy, "import yaml"):
-        ok.append("render venv  %s (Pillow+RAQM, PyYAML)" % rpy)
+        ok.append("render venv  %s (Python %s; Pillow+RAQM, PyYAML)"
+                  % (rpy, version(rpy)))
     else:
         bad.append("render venv: %s missing RAQM Pillow or PyYAML -- "
                    "generate.py cannot run. Pillow loads FriBiDi from the "
-                   "system: brew install fribidi / apt install libfribidi0 / "
-                   "Windows: fribidi.dll on the DLL search path. See "
+                   "system: brew install fribidi / apt install libfribidi0; "
+                   "on Windows install.py fetches it, with Python 3.14+. See "
                    "INSTALL.md 'Arabic shaping'" % rpy)
 
     # -----------------------------------------------------------------------
@@ -180,7 +261,8 @@ def main():
             pip(apy, pkg)
         asr_ok = runs(apy, "import " + mod)
     if asr_ok:
-        ok.append("asr venv     %s (%s)" % (apy, pkg))
+        ok.append("asr venv     %s (Python %s; %s)"
+                  % (apy, version(apy), pkg))
     else:
         bad.append("asr venv: cannot import %s -- transcribe.py cannot run. "
                    "%s -m pip install %s" % (mod, apy, pkg))
@@ -191,8 +273,10 @@ def main():
     print("== align venv")
     fpy = G.venv_python("align")
     # PyPI's "ctc-forced-aligner" is an UNRELATED project (an English-only
-    # onnx aligner); Meta's MMS one only ships from git.
-    fpkg = "git+https://github.com/MahmoudAshraf97/ctc-forced-aligner.git"
+    # onnx aligner); Meta's MMS one ships only from GitHub, whose source zip
+    # installs with no git. It compiles a C++ extension.
+    fpkg = ("https://github.com/MahmoudAshraf97/ctc-forced-aligner/archive/"
+            "HEAD.zip")
     fcheck = "import ctc_forced_aligner, yaml"
     align_ok = runs(fpy, fcheck)
     if install and not align_ok:
@@ -206,10 +290,13 @@ def main():
         pip(fpy, fpkg, "pyyaml")
         align_ok = runs(fpy, fcheck)
     if align_ok:
-        ok.append("align venv   %s (ctc-forced-aligner)" % fpy)
+        ok.append("align venv   %s (Python %s; ctc-forced-aligner)"
+                  % (fpy, version(fpy)))
     else:
         bad.append("align venv: cannot import ctc_forced_aligner -- align.py "
                    "cannot run (generate.py still works off whisper.json). "
+                   "It compiles C++: Xcode command line tools / "
+                   "build-essential / Microsoft C++ Build Tools. "
                    "%s -m pip install %s pyyaml" % (fpy, fpkg))
 
     # -----------------------------------------------------------------------
@@ -270,6 +357,9 @@ def main():
     # -----------------------------------------------------------------------
     print("\n== summary")
     print("\n".join("  " + s for s in ok))
+    if warn:
+        print("\n  WARNING:")
+        print("\n".join("  ! " + s for s in warn))
     if bad:
         print("\n  MISSING:")
         print("\n".join("  ! " + s for s in bad))

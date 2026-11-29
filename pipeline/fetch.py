@@ -9,7 +9,7 @@
                                                            download a section
 
 Produces sources/<id>/:
-    source.mp4      the video (downloaded, or a symlink to the local file --
+    source.mp4      the video (downloaded, or the local file linked in --
                     re-encoded instead when it is above 30fps)
     captions.srt    YouTube's Arabic auto-captions, only when YouTube has them
     captions.none   sentinel: captions resolved and YouTube has none (or the
@@ -51,6 +51,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -416,11 +417,26 @@ def _no_captions(none, why):
 
 # --- local files -----------------------------------------------------------
 
+def link(src, dst):
+    """`src` as `dst` with no copy where the OS allows: a symlink, else a hard
+    link (Windows refuses symlinks without Developer Mode or admin rights),
+    else a copy (a hard link cannot cross drives) keeping the mtime that
+    trim_media's cache keys on. -> what it made."""
+    for how, make in (("symlink", os.symlink), ("hard link", os.link)):
+        try:
+            make(src, dst)
+            return how
+        except OSError:
+            pass
+    shutil.copy2(src, dst)
+    return "copy"
+
+
 def fetch_local(path, out_dir):
-    """Symlink the file in place. A source ABOVE MAX_FPS is re-encoded down to
-    it instead (cap_fps), and a non-AAC .mp4 gets an AAC copy (ensure_aac --
-    the deadlock is an MP4-container one, so other containers are linked
-    as-is). The user's own file is never touched."""
+    """Link the file in place (`link`). A source ABOVE MAX_FPS is re-encoded
+    down to it instead (cap_fps), and a non-AAC .mp4 gets an AAC copy
+    (ensure_aac -- the deadlock is an MP4-container one, so other containers
+    are linked as-is). The user's own file is never touched."""
     src = os.path.abspath(path)
     if not os.path.isfile(src):
         raise SystemExit("not a file: %s" % src)
@@ -443,9 +459,9 @@ def fetch_local(path, out_dir):
     elif fix_audio:
         ensure_aac(src, info, dst)
     else:
-        os.symlink(src, dst)
-        print("  video   : %s -> %s  %s"
-              % (os.path.relpath(dst, ROOT), src, describe(info)))
+        how = link(src, dst)
+        print("  video   : %s -> %s  %s  (%s)"
+              % (os.path.relpath(dst, ROOT), src, describe(info), how))
         return
     print("  video   : %s  %s  [from %s]"
           % (os.path.relpath(dst, ROOT), describe(probe(dst)), src))

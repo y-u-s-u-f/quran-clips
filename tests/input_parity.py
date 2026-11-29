@@ -22,9 +22,10 @@ no-`trim:` config also runs --verify-only, whose verification block must be
 the full render's.
 
 Nothing is golden here, so nothing is blessed: a failure is render_gpu
-leaving ffmpeg's arithmetic. On macOS the H.264 MKV renders once more on
-the ffmpeg path every other system renders on; off macOS only the end-to-end
-runs exist, all on that path.
+leaving ffmpeg's arithmetic. render_gpu ports ffmpeg 9.0.2, so only that
+build (QC_FFMPEG) matches exactly: 9.1 changed swscale (todo.md). On macOS
+the H.264 MKV renders once more on the ffmpeg path every other system
+renders on; off macOS only the end-to-end runs exist, all on that path.
 """
 import contextlib
 import io
@@ -61,7 +62,9 @@ def make(tmp, name, size, video, dur=P.WINDOW + 1, vf=None):
                     "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", str(dur)]
                    + (["-vf", vf] if vf else []) + video
                    + ["-c:a", "libopus" if name.endswith(".webm") else "aac",
-                      path], check=True)
+                      path], check=True,
+                   # SVT-AV1 logs its banner past -v error
+                   env=dict(os.environ, SVT_LOG="1"))
     return path
 
 
@@ -266,6 +269,9 @@ def main(argv=None):
     if RC.GPU and not os.access(RC.GPU_BIN, os.X_OK):
         sys.exit("tools/render_gpu missing: run ./install.sh")
     if not RC.GPU:
+        if only - {"e2e"}:
+            sys.exit("render_gpu is macOS-only: %s cannot run here"
+                     % ", ".join(sorted(only - {"e2e"})))
         print("SKIP  render_gpu cases: render_gpu is macOS-only")
     ok = True
     with tempfile.TemporaryDirectory(prefix="input-parity-") as tmp:
@@ -276,13 +282,13 @@ def main(argv=None):
             src = fixture(tmp)
             fc, args, _ = build(src, tmp)
             try:
-                size, md5s, tags = P.render_frames(fc, args, tmp)
+                size, md5s, tags, _ = P.render_frames(fc, args, tmp)
             except subprocess.CalledProcessError as e:
                 ok = False
                 print("FAIL  %s: render_gpu: %s" % (name, e.stderr.strip()),
                       file=sys.stderr)
                 continue
-            want_size, want, want_tags = P.ffmpeg_frames(fc, args, tmp)
+            want_size, want, want_tags, _ = P.ffmpeg_frames(fc, args, tmp)
             bad = [i for i in range(max(len(want), len(md5s)))
                    if i >= len(want) or i >= len(md5s) or want[i] != md5s[i]]
             if not bad and tags == want_tags and size == want_size:

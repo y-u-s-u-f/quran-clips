@@ -9,6 +9,7 @@ plumbing both of them build with: the source reframe, the ink helpers.
 
 Imported by render_text.py, render_bars.py and fx.py; not a standalone CLI.
 """
+import functools
 import json
 import os
 import subprocess
@@ -17,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw
 
-from generate import FFMPEG
+from generate import FFMPEG, part_file
 
 FPS = 30
 # One pair for picture and sound: the frame fades from/to black exactly as
@@ -64,7 +65,7 @@ X264 = ["-c:v", "libx264", "-crf", "18", "-preset", "faster"]
 # threads sit in tq_receive on a DIFFERENT input -- 0% CPU forever, no moov
 # atom. Costs memory only; changes no output byte. ffmpeg 9.1 has no input
 # queue option and renders a 21-input bars graph and a 17-input text graph
-# without one, so only a build that takes the option gets it.
+# without one (and 8.1.2 takes it), so `input_queue` asks the build.
 THREAD_QUEUE_SIZE = 4096
 # Frames between IDR frames, 5s at 30fps (VideoToolbox's own default puts
 # one every ~28 frames). Same quality, same PSNR to 0.06 dB, smaller files:
@@ -226,6 +227,19 @@ def require_gpu():
                          % os.path.relpath(GPU_SRC))
 
 
+@functools.cache
+def input_queue():
+    """-> the per-input THREAD_QUEUE_SIZE argv, or [] where this ffmpeg
+    rejects the option on an input. Any other failure stops the render."""
+    queue = ["-thread_queue_size", str(THREAD_QUEUE_SIZE)]
+    p = subprocess.run([FFMPEG, "-v", "error"] + queue + [
+        "-f", "lavfi", "-i", "nullsrc", "-frames:v", "1", "-f", "null", "-"],
+        capture_output=True, text=True)
+    if p.returncode and "thread_queue_size" not in p.stderr:
+        raise SystemExit("ffmpeg cannot run a lavfi input:\n" + p.stderr)
+    return [] if p.returncode else queue
+
+
 def encode(in_argv, filter_complex, dur, out, meta, tmp, style, audio):
     """The style's finished graph out to `out`: `in_argv` is the input list
     its build_graph returned, and the graph ends on [vout]. tools/render_gpu
@@ -239,15 +253,12 @@ def encode(in_argv, filter_complex, dur, out, meta, tmp, style, audio):
         # from a file: a long reel's graph overruns Windows' 32K command line
         with open(graph, "w") as f:
             f.write(filter_complex)
-        queue = ["-thread_queue_size", str(THREAD_QUEUE_SIZE)]
-        if subprocess.run([FFMPEG, "-v", "quiet"] + queue + [
-                "-f", "lavfi", "-i", "nullsrc", "-frames:v", "1", "-f",
-                "null", "-"]).returncode:
-            queue = []
         argv = []
         for a in in_argv:
-            argv += queue + [a] if a == "-i" else [a]
-        cmd = ([FFMPEG, "-y", "-v", "error", "-stats"] + argv
+            argv += input_queue() + [a] if a == "-i" else [a]
+        # progress only for a person watching, not into a log
+        cmd = ([FFMPEG, "-y", "-v", "error",
+                "-stats" if sys.stderr.isatty() else "-nostats"] + argv
                + ["-/filter_complex", graph, "-map", "[vout]",
                   "-t", "%.3f" % dur, "-r", str(FPS)] + X264
                + ["-g", str(GOP), "-pix_fmt", "yuv420p", video])
@@ -296,5 +307,7 @@ def mux(video, audio, dur, out, meta, tags):
                 "-colorspace", str(tags["colorspace"])]
     for k, v in (meta or {}).items():
         cmd += ["-metadata", "%s=%s" % (k, v)]
-    if subprocess.run(cmd + ["-movflags", "+faststart", out]).returncode:
-        raise SystemExit("ffmpeg mux failed")
+    # a failed or interrupted mux leaves the previous reel in place
+    with part_file(out) as part:
+        if subprocess.run(cmd + ["-movflags", "+faststart", part]).returncode:
+            raise SystemExit("ffmpeg mux failed")
