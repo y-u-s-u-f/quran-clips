@@ -124,8 +124,9 @@ GRADE = {"cap": 190,
                       "a_center": 0, "a_edge": 126, "ease": 2.2}}
 # The backing is sized to the INK it seats, not to the frame: a frame-fraction
 # ellipse reads as a band far bigger than the type it carries. The pads are
-# multiples of the block's own half-width/half-height, and they are >1 because
-# an ellipse through the block's corners would leave those corners at alpha 0.
+# multiples of the block's own half-width and of the centre's distance to its
+# farther edge, and they are >1 because an ellipse through the block's corners
+# would leave those corners at alpha 0.
 BACKING = {"pad_x": 1.40, "pad_y": 1.55,
            "a_center": 130, "a_edge": 0, "ease": 1.45}
 
@@ -558,8 +559,13 @@ def backing_ellipse(lay):
                                       lay["en_font"], lay["tracking"]) / 2.0)
     y0 = min(p["top"] for p in lay["phrases"])
     y1 = max(p["bottom"] for p in lay["phrases"])
-    return (cx, (y0 + y1) / 2.0, half * BACKING["pad_x"],
-            (y1 - y0) / 2.0 * BACKING["pad_y"])
+    # Halfway between the Arabic line and the mean English baseline, so both
+    # scripts get the same darkness: white English over a white thobe needs
+    # as much as the Arabic does.
+    en = [y for p in lay["phrases"] for _, y in p["english"]]
+    cy = (lay["ar_cy"] + sum(en) / len(en)) / 2.0 if en else (y0 + y1) / 2.0
+    return (cx, cy, half * BACKING["pad_x"],
+            max(cy - y0, y1 - cy) * BACKING["pad_y"])
 
 
 def grade_plate(lay, W, H, vignette, backing, dim, tmp):
