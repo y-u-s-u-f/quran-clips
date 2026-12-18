@@ -52,7 +52,7 @@ Never `pip install` whisper, torch, opencv, or anything heavy into the render in
 
 ## 3. Machine configuration — `.env`
 
-`install.py` creates `.env` from `.env.example` when it is absent. Open it and fill in what applies to this machine: on a laptop with ffmpeg on PATH that is usually nothing; on a cloud host it is at least the proxy pool; to publish, the Meta credentials. `.env.example` documents every key, the precedence (shell > `.env` > default) and the proxy escalation order.
+`install.py` creates `.env` from `.env.example` when it is absent. Open it and fill in what applies to this machine: on a laptop with ffmpeg on PATH that is usually nothing; on a cloud host it is at least the proxy pool; to publish, the Meta credentials and, for YouTube, the OAuth client (then `python3 pipeline/publish.py --youtube-login`). `.env.example` documents every key, the precedence (shell > `.env` > default) and the proxy escalation order.
 
 ## 4. Optional: a vision API for framing
 

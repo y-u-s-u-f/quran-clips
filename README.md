@@ -20,7 +20,7 @@ python3 pipeline/align.py    sources/<id>/<reel>.yaml
 python3 pipeline/crop.py     sources/<id>/<reel>.yaml --write --annotate /tmp/<reel>-crop.png
 python3 pipeline/generate.py sources/<id>/<reel>.yaml
 ffmpeg -v error -i reels/<reel>.mp4 -f null -         # decode check, always
-python3 pipeline/publish.py reels/<reel>.mp4          # optional: Instagram + Facebook
+python3 pipeline/publish.py reels/<reel>.mp4          # optional: Instagram + Facebook (+ --youtube)
 ```
 
 Each stage re-runs itself under the venv it needs. It renders on macOS (Metal), and on Linux and Windows through ffmpeg; on Windows type `python` for `python3`. The config schema: `python3 pipeline/generate.py --print-schema`. The two example sources' configs are tracked, each with its `# source:` URL, so any of them re-renders after a fetch.
