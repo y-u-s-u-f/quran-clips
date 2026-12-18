@@ -618,9 +618,9 @@ def publish_youtube(path, title, desc, tags, publish=True):
     print("  youtube: https://youtu.be/%s (%s)" % (v["id"], got))
     if got != privacy:
         raise SystemExit("youtube: video %s uploaded as %s, not %s (Google "
-                         "keeps an unaudited API project's uploads private: "
-                         ".env.example). It exists: a re-run uploads a "
-                         "duplicate." % (v["id"], got, privacy))
+                         "may lock an unaudited API project's uploads "
+                         "private: .env.example). It exists: a re-run "
+                         "uploads a duplicate." % (v["id"], got, privacy))
     return v["id"]
 
 
