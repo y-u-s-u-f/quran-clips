@@ -12,7 +12,7 @@ Write sources/<id>/<reel>.yaml
 align.py ──► <reel>.align.json (+ writes trim:, and the span if omitted)
 crop.py (every style) ──► crop: + x_offset:/face_bottom: in the config
 generate.py ──► reels/<reel>.mp4  (tags: title, artist, Quran s:a-b)
-publish.py ──► Instagram + Facebook
+publish.py ──► Instagram + Facebook (+ YouTube)
 ```
 
 ## Files
@@ -27,7 +27,8 @@ pipeline/       fetch transcribe quran align crop generate letterbox publish
 assets/         fonts + mushaf/translation editions
 tests/          graph_parity.py (bars goldens), gpu_parity.py (render_gpu's
                 frames, every style), input_parity.py (odd sources against
-                live ffmpeg), wrap_parity.py (English wrap)
+                live ffmpeg), wrap_parity.py (English wrap),
+                youtube_checks.py (publish.py's YouTube path, offline)
 ```
 
 ## Config
@@ -63,6 +64,9 @@ python3 pipeline/publish.py reels/<name>.mp4
 python3 pipeline/publish.py reels/<name>.mp4 --caption-only
 python3 pipeline/publish.py reels/<name>.mp4 --dry
 python3 pipeline/publish.py reels/<name>.mp4 --draft
+python3 pipeline/publish.py --youtube-login             # once per machine
+python3 pipeline/publish.py reels/<name>.mp4 --youtube  # + YouTube
+python3 pipeline/publish.py reels/<name>.mp4 --yt-only --draft
 ```
 
 Cover at 1.55s (`COVER_MS`). Caption from `tafsir()` + ayat + `#reciter | #surah` (from mp4 tags; `--surah` + `--ayat` together, `--reciter` override them). `--ig-only` / `--fb-only` are exclusive. Credentials in `.env`. Posts are independent (no Graph link). The reel is tagged green in Finder once at least one platform posted; `--draft` leaves it untagged. A failed permalink lookup only warns and prints the published media ID: it cannot turn a successful post into a failed one. The temporary Facebook cover is cleaned up even after extraction fails; cleanup errors warn without interrupting Instagram publishing.
@@ -70,6 +74,8 @@ Cover at 1.55s (`COVER_MS`). Caption from `tafsir()` + ayat + `#reciter | #surah
 Facebook thumbnail upload is optional: HTTP, transport, timeout or local file errors warn and let the uploaded video finish without that cover.
 
 `upload_instagram` creates and uploads a container, then Facebook runs while Instagram transcodes, then `publish_instagram` polls and publishes it. Failures are collected per platform so either can still succeed, with one Finder-tag attempt after the flow and an explicit partial-post report on failure. `--draft` uploads a Facebook draft and leaves the ready Instagram container unpublished; neither is a live post, and partial success reports drafts ready rather than posts that went out. `--dry` copies the caption and `--caption-only` prints it, both without uploads or network requests. Consecutive ayat sharing a tafsir paragraph are grouped with `groupby` so the paragraph appears once.
+
+YouTube is opt-in: `--youtube` adds it to Instagram + Facebook (not combinable with `--ig-only`/`--fb-only`), `--yt-only` posts there alone. Title `<recitation from> <surah> - <reciter>` from the same tags (`--yt-title` overrides it), the Facebook caption as the description (past 5000 characters it drops the ayat, as Instagram's copy does), tags reciter / Arabic surah / English surah / `Quran`, category 22, language `ar`, not made for kids. A vertical or square reel up to 3 minutes is a Short; a landscape one posts as a regular video. `--draft` uploads it private. No cover is set. The upload runs while Instagram transcodes and fails on its own like the other two. Sign-in: `--youtube-login` runs Google's installed-app flow (loopback redirect + PKCE, stdlib) against `YT_CLIENT_SECRET` and checks that both scopes were granted and the channel against `YT_CHANNEL_ID` before saving anything, then writes the refresh token owner-only, by rename, to `YT_TOKEN_FILE` (default `~/.config/quran-clips/youtube-token.json`); scopes `youtube.upload` + `youtube.readonly`. Every upload first reads which channel the token posts to and refuses one other than `YT_CHANNEL_ID` when that is set.
 
 ## Environments
 

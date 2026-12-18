@@ -20,7 +20,7 @@ python3 pipeline/crop.py     sources/<id>/<reel>.yaml --write --annotate /tmp/<r
 python3 pipeline/generate.py sources/<id>/<reel>.yaml [--vertical]
 ffmpeg -v error -i reels/<reel>.mp4 -f null -     # decode gate, always
 python3 pipeline/before_after.py sources/<id>/<reel>.yaml   # ONLY if asked: "before/after"
-python3 pipeline/publish.py reels/<reel>.mp4      # ONLY if asked
+python3 pipeline/publish.py reels/<reel>.mp4 [--youtube | --yt-only]  # ONLY if asked
 ```
 
 - Skip transcribe only when you know the verses AND the reciter never restarts a phrase, or `recitation:` names every restart: without `whisper.json` align.py cannot repair an ibtidāʾ restart, and the card silently opens late.
@@ -104,5 +104,5 @@ Per style: `vertical` (1080×1920) needs `crop:` + `face_bottom:` — generate r
 - Trust fetch's stub gate; don't bypass it.
 - Decode-check before calling a render done.
 - Do not `open` artefacts; report the path.
-- Never publish unless asked (`--caption-only` is safe for review). `--ig-only`/`--fb-only` are exclusive; `--surah` and `--ayat` go together. A reel is tagged green in Finder once one platform posted; `--draft` and `--caption-only` never tag.
+- Never publish unless asked (`--caption-only` is safe for review; with `--youtube` it also prints the YouTube title and tags). YouTube is opt-in: `--youtube` adds it, `--yt-only` posts there alone, `--draft` uploads it private; first sign in on the machine with `--youtube-login` (browser, the channel owner's account). `--ig-only`/`--fb-only`/`--yt-only` are exclusive; `--surah` and `--ayat` go together. A reel is tagged green in Finder once one platform posted; `--draft` and `--caption-only` never tag.
 - Don't delete or overwrite a different reel; the filename is its identity.

@@ -1,6 +1,8 @@
-"""pipeline/publish.py -- post a finished reel to Instagram and Facebook.
+"""pipeline/publish.py -- post a finished reel to Instagram, Facebook and YouTube.
 
     python3 pipeline/publish.py reels/BANDAR-BALEELA-ANAM-102-103.mp4
+    python3 pipeline/publish.py reels/BANDAR-BALEELA-ANAM-102-103.mp4 --youtube
+    python3 pipeline/publish.py --youtube-login        # once per machine
 
 One command, both platforms, one caption. The caption is BUILT, never typed:
 the reel's mp4 tags say which ayat it is and who recited them, and the text
@@ -29,18 +31,29 @@ between Facebook Pages only. Uploading twice is also what keeps the Facebook
 copy a real Reel rather than the still image the native cross-share sometimes
 produces.
 
-Credentials live in `.env` (FB_PAGE_ID, FB_PAGE_TOKEN, IG_BUSINESS_ACCOUNT_ID)
-and never in the repo. Publishing is the one stage that both leaves the
+YouTube is opt-in (`--youtube`, `--yt-only`) and uses the Data API's resumable
+upload the same way: a session POST, then one PUT of the bytes. Its sign-in is
+a Desktop-app OAuth client (`YT_CLIENT_SECRET`) and a browser consent on this
+machine (`--youtube-login`, loopback redirect + PKCE, stdlib only); the refresh
+token it yields is written outside the repo (`YT_TOKEN_FILE`). The title is
+built like the caption, from the tags, and the description IS the caption.
+
+Credentials live in `.env` (FB_PAGE_ID, FB_PAGE_TOKEN, IG_BUSINESS_ACCOUNT_ID,
+YT_CLIENT_SECRET, YT_CHANNEL_ID) and never in the repo. Publishing is the one stage that both leaves the
 machine AND changes something irreversible, so it prints the caption and asks
 before it posts unless `--yes` is given. A reel that posted is tagged green in
 Finder, so `reels/` shows what has already gone out; `--draft` leaves it
 untagged.
 """
 import argparse
+import base64
+import hashlib
+import http.server
 import json
 import os
 import plistlib
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -48,6 +61,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from itertools import groupby
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -81,6 +95,23 @@ FINDER_LABEL_INDEX = 6
 # first caption has arrived. 1.55s is past every style's fade and lands on a
 # lit frame with the first card up.
 COVER_MS = 1550
+
+# YouTube Data API v3. youtube.upload posts; youtube.readonly is there only so
+# channels?mine=true can say WHICH channel a token posts to before it does.
+YT_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+YT_TOKEN_URI = "https://oauth2.googleapis.com/token"
+YT_API = "https://www.googleapis.com/youtube/v3"
+YT_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
+YT_SCOPES = ("https://www.googleapis.com/auth/youtube.upload",
+             "https://www.googleapis.com/auth/youtube.readonly")
+# Outside the repo so a fresh clone (a branch under test) reuses the sign-in.
+YT_TOKEN_DEFAULT = os.path.join("~", ".config", "quran-clips",
+                                "youtube-token.json")
+# The API's own limits, both in characters; neither may hold "<" or ">".
+YT_TITLE_MAX = 100
+YT_DESC_MAX = 5000
+YT_CATEGORY = "22"      # People & Blogs
+YT_LOGIN_TIMEOUT_S = 300
 
 
 # --- .env ------------------------------------------------------------------
@@ -117,8 +148,9 @@ def reel_facts(path, surah=None, ayat=None, reciter=None):
     overridden."""
     tags, w, h, dur_ms = probe(path)
     if w and h and int(w) > int(h):
-        print("  ! %sx%s is landscape. Reels are 9:16 on both platforms; "
-              "this will be padded or cropped by them." % (w, h))
+        print("  ! %sx%s is landscape. Reels are 9:16: Instagram and Facebook "
+              "pad or crop it, and YouTube posts it as a video, not a Short."
+              % (w, h))
     if surah is None:
         m = re.search(r"Quran\s+(\d+):(\d+)-(\d+)", tags.get("comment", ""))
         if not m:
@@ -365,6 +397,230 @@ def publish_facebook(path, text, publish=True, cover=None):
     return url
 
 
+# --- YouTube ---------------------------------------------------------------
+def youtube_meta(surah, a0, a1, reciter, title=None):
+    """-> (title, description, tags). The description is the Facebook
+    caption; past YouTube's 5000 characters it drops the ayat, as Instagram's
+    does."""
+    if title is None:
+        # "Tilawa min" (a recitation from), escaped as invariant 1 asks:
+        # teh lam alef waw teh-marbuta / meem noon.
+        title = "\u062a\u0644\u0627\u0648\u0629 \u0645\u0646 %s - %s" % (
+            quran.surah_name_ar(surah, plain=True), reciter.strip())
+    desc = caption(surah, a0, a1, reciter)
+    if len(desc) > YT_DESC_MAX:
+        desc = caption(surah, a0, a1, reciter, with_ayat=False)
+        print("  ! full caption is over YouTube's %d characters: its "
+              "description drops the quoted ayat and keeps the tafsir."
+              % YT_DESC_MAX)
+    if len(desc) > YT_DESC_MAX:
+        raise SystemExit("even the tafsir alone is over YouTube's %d "
+                         "characters." % YT_DESC_MAX)
+    if len(title) > YT_TITLE_MAX:
+        raise SystemExit("YouTube title is %d chars, over %d: pass --yt-title"
+                         % (len(title), YT_TITLE_MAX))
+    if any(c in title + desc for c in "<>"):
+        raise SystemExit("YouTube refuses '<' and '>' in a title or description")
+    tags = [reciter.strip(), quran.surah_name_ar(surah, plain=True),
+            "Surah " + quran.surah_name(surah), "Quran"]
+    return title, desc, tags
+
+
+def google(req, timeout=120):
+    """One Google request -> (parsed JSON, headers); an HTTP error becomes
+    the API's own message, as api() does for Graph."""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return (json.loads(raw) if raw else {}), r.headers
+    except urllib.error.HTTPError as e:
+        raise SystemExit("Google %s %s failed:\n%s" % (
+            req.get_method(), req.full_url.split("?")[0],
+            e.read().decode()[:1500]))
+
+
+def token_request(fields):
+    return google(urllib.request.Request(
+        YT_TOKEN_URI, data=urllib.parse.urlencode(fields).encode(),
+        method="POST"))[0]
+
+
+def youtube_token_file():
+    return os.path.abspath(os.path.expanduser(
+        envvar("YT_TOKEN_FILE", YT_TOKEN_DEFAULT)))
+
+
+def youtube_access():
+    """-> a fresh access token from the stored refresh token."""
+    path = youtube_token_file()
+    try:
+        with open(path, encoding="utf-8") as f:
+            t = json.load(f)
+    except FileNotFoundError:
+        raise SystemExit("no YouTube sign-in at %s: run publish.py "
+                         "--youtube-login" % path)
+    try:
+        return token_request({
+            "grant_type": "refresh_token", "refresh_token": t["refresh_token"],
+            "client_id": t["client_id"], "client_secret": t["client_secret"],
+        })["access_token"]
+    except SystemExit as e:
+        raise SystemExit("%s\nsign in again: publish.py --youtube-login" % e)
+
+
+def youtube_channel(token):
+    """-> (channel id, title) of the channel this token posts to."""
+    url = "%s/channels?part=id,snippet&mine=true" % YT_API
+    items = google(urllib.request.Request(url, headers={
+        "Authorization": "Bearer %s" % token}))[0].get("items") or []
+    if not items:
+        raise SystemExit("this Google account has no YouTube channel")
+    return items[0]["id"], items[0]["snippet"]["title"]
+
+
+def youtube_login():
+    """Browser consent on this machine -> a refresh token in
+    youtube_token_file(). Google's installed-app flow: a loopback redirect
+    to a port picked here, PKCE, and `prompt=consent` so a refresh token is
+    issued even when this account consented before."""
+    secret = envvar("YT_CLIENT_SECRET", None)
+    if not secret:
+        raise SystemExit("missing in .env: YT_CLIENT_SECRET (the downloaded "
+                         "Desktop-app OAuth client JSON)")
+    with open(os.path.expanduser(secret), encoding="utf-8") as f:
+        client = json.load(f).get("installed")
+    if not client:
+        raise SystemExit("%s is not a Desktop-app OAuth client" % secret)
+    verifier = secrets.token_urlsafe(64)
+    state = secrets.token_urlsafe(16)
+    got = {}
+
+    class Callback(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            # A browser also asks for /favicon.ico; only the answer to THIS
+            # request carries the state.
+            ok = q.get("state", [None])[0] == state
+            if ok:
+                got.update({k: v[0] for k, v in q.items()})
+            self.send_response(200 if ok else 404)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            if ok:
+                self.wfile.write(b"Signed in. You can close this tab.")
+
+        def log_message(self, *_):
+            pass
+
+    # A thread per connection: a browser's idle preconnect must not hold the
+    # real callback behind it.
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Callback)
+    srv.timeout = 1
+    redirect = "http://127.0.0.1:%d/" % srv.server_port
+    url = "%s?%s" % (YT_AUTH, urllib.parse.urlencode({
+        "client_id": client["client_id"], "redirect_uri": redirect,
+        "response_type": "code", "scope": " ".join(YT_SCOPES),
+        "access_type": "offline", "prompt": "consent", "state": state,
+        "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(
+            verifier.encode()).digest()).rstrip(b"=").decode(),
+        "code_challenge_method": "S256"}))
+    print("sign in with the Google account that owns the channel:\n  %s" % url)
+    webbrowser.open(url)
+    deadline = time.monotonic() + YT_LOGIN_TIMEOUT_S
+    try:
+        while not got and time.monotonic() < deadline:
+            srv.handle_request()
+    finally:
+        srv.server_close()
+    if not got:
+        raise SystemExit("no sign-in within %ds" % YT_LOGIN_TIMEOUT_S)
+    if "code" not in got:
+        raise SystemExit("sign-in refused: %s" % got.get("error", got))
+    tok = token_request({
+        "grant_type": "authorization_code", "code": got["code"],
+        "redirect_uri": redirect, "code_verifier": verifier,
+        "client_id": client["client_id"],
+        "client_secret": client["client_secret"]})
+    if "refresh_token" not in tok:
+        raise SystemExit("Google issued no refresh token: %s" % sorted(tok))
+    # The consent screen lets each scope be unticked; refuse before saving.
+    missing = set(YT_SCOPES) - set(tok.get("scope", "").split())
+    if missing:
+        raise SystemExit("Google granted no %s: sign in again and allow "
+                         "every permission; nothing saved"
+                         % ", ".join(sorted(missing)))
+    # Checked before anything is written, so signing in with the wrong
+    # account leaves a working token in place.
+    cid, name = youtube_channel(tok["access_token"])
+    want = envvar("YT_CHANNEL_ID", None)
+    if want and cid != want:
+        raise SystemExit("signed in to %s (%s), not YT_CHANNEL_ID %s: "
+                         "nothing saved" % (name, cid, want))
+    path = youtube_token_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # A fresh owner-only file renamed over the old one: an interrupted write
+    # never leaves half a token, and a symlink at `path` is replaced, not
+    # followed. google-auth's authorized_user shape, so its tools read it too.
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"type": "authorized_user",
+                       "client_id": client["client_id"],
+                       "client_secret": client["client_secret"],
+                       "refresh_token": tok["refresh_token"],
+                       "token_uri": YT_TOKEN_URI,
+                       "scopes": list(YT_SCOPES)}, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    print("signed in: %s (%s), token in %s" % (name, cid, path))
+
+
+def publish_youtube(path, title, desc, tags, publish=True):
+    """Resumable upload: a session POST carrying the metadata, then one PUT
+    of the bytes (offset 0, one shot, for rupload's reason). `publish=False`
+    uploads it private, flippable to public in Studio."""
+    token = youtube_access()
+    cid, name = youtube_channel(token)
+    want = envvar("YT_CHANNEL_ID", None)
+    if want and cid != want:
+        raise SystemExit("signed in to %s (%s), not YT_CHANNEL_ID %s"
+                         % (name, cid, want))
+    # Read once, before the session: the size declared and the bytes sent
+    # come from the same snapshot even if a render replaces the file.
+    with open(path, "rb") as f:
+        blob = f.read()
+    size = len(blob)
+    privacy = "public" if publish else "private"
+    body = {"snippet": {"title": title, "description": desc, "tags": tags,
+                        "categoryId": YT_CATEGORY, "defaultLanguage": "ar",
+                        "defaultAudioLanguage": "ar"},
+            "status": {"privacyStatus": privacy,
+                       "selfDeclaredMadeForKids": False}}
+    print("  youtube: opening upload session on %s..." % name)
+    _, headers = google(urllib.request.Request(
+        "%s?uploadType=resumable&part=snippet,status" % YT_UPLOAD,
+        data=json.dumps(body).encode(), method="POST", headers={
+            "Authorization": "Bearer %s" % token,
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Length": str(size),
+            "X-Upload-Content-Type": "video/mp4"}))
+    print("  youtube: uploading %.1f MB..." % (size / 1e6))
+    v, _ = google(urllib.request.Request(
+        headers["Location"], data=blob, method="PUT", headers={
+            "Authorization": "Bearer %s" % token,
+            "Content-Type": "video/mp4"}), timeout=900)
+    got = v["status"]["privacyStatus"]
+    print("  youtube: https://youtu.be/%s (%s)" % (v["id"], got))
+    if got != privacy:
+        raise SystemExit("youtube: video %s is %s, not %s" % (v["id"], got,
+                                                              privacy))
+    return v["id"]
+
+
 def find_reel(arg):
     """Accept whatever names the reel: a path, a bare filename, or the reel
     name alone. `publish` is typed from any directory and the file is usually
@@ -428,14 +684,23 @@ def mark_published(path):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="publish a rendered reel to Instagram + Facebook")
-    ap.add_argument("reel", help="reels/<name>.mp4, or just the reel's name")
+        description="publish a rendered reel to Instagram + Facebook "
+                    "(+ YouTube with --youtube)")
+    ap.add_argument("reel", nargs="?",
+                    help="reels/<name>.mp4, or just the reel's name")
     only = ap.add_mutually_exclusive_group()
     only.add_argument("--ig-only", action="store_true")
     only.add_argument("--fb-only", action="store_true")
+    only.add_argument("--yt-only", action="store_true")
+    ap.add_argument("--youtube", action="store_true",
+                    help="also upload to YouTube")
+    ap.add_argument("--youtube-login", action="store_true",
+                    help="sign in to YouTube in the browser and stop")
+    ap.add_argument("--yt-title", help="override the built YouTube title")
     ap.add_argument("--draft", action="store_true",
-                    help="upload but do not publish: an Instagram container "
-                         "and a Facebook draft, both publishable by hand")
+                    help="upload but do not publish: an Instagram container, "
+                         "a Facebook draft and a private YouTube video, all "
+                         "publishable by hand")
     ap.add_argument("--caption-only", action="store_true",
                     help="print the caption and stop -- no network")
     ap.add_argument("--dry", action="store_true",
@@ -449,8 +714,17 @@ def main(argv=None):
     ap.add_argument("--ayat", help="e.g. 83-87 (with --surah)")
     ap.add_argument("--reciter", help="Arabic name, as the hashtag spells him")
     a = ap.parse_args(argv)
+    if a.youtube_login:
+        youtube_login()
+        return 0
+    if not a.reel:
+        ap.error("the reel is required")
     if (a.surah is None) != (a.ayat is None):
         ap.error("--surah and --ayat go together")
+    if a.youtube and (a.ig_only or a.fb_only):
+        ap.error("--youtube adds YouTube to Instagram + Facebook; for two "
+                 "targets run twice, for YouTube alone use --yt-only")
+    yt = a.youtube or a.yt_only
 
     a.reel = find_reel(a.reel)
     surah, a0, a1, reciter, dur_ms = reel_facts(a.reel, a.surah, a.ayat,
@@ -459,7 +733,10 @@ def main(argv=None):
                                      quran.surah_name(surah), surah, a0, a1,
                                      reciter))
     fb_text, ig_text = captions_for(surah, a0, a1, reciter,
-                                    for_ig=not a.fb_only)
+                                    for_ig=not (a.fb_only or a.yt_only))
+    if yt:
+        yt_title, yt_desc, yt_tags = youtube_meta(surah, a0, a1, reciter,
+                                                  a.yt_title)
     if a.dry:
         subprocess.run(["pbcopy"], input=ig_text.encode(), check=True)
         print("caption copied to clipboard")
@@ -467,14 +744,21 @@ def main(argv=None):
     print("-" * 60)
     print(ig_text)
     print("-" * 60)
+    if yt:
+        print("YouTube title: %s\nYouTube tags:  %s" % (yt_title,
+                                                        ", ".join(yt_tags)))
+        if yt_desc != ig_text:
+            print("YouTube description:\n%s" % yt_desc)
     if a.caption_only:
         return 0
 
     targets = []
-    if not a.fb_only:
+    if not (a.fb_only or a.yt_only):
         targets.append("Instagram")
-    if not a.ig_only:
+    if not (a.ig_only or a.yt_only):
         targets.append("Facebook")
+    if yt:
+        targets.append("YouTube")
     what = "upload as DRAFT" if a.draft else "PUBLISH"
     if not a.yes:
         if input("%s to %s? [y/N] " % (what, " + ".join(targets))).strip().lower() \
@@ -488,15 +772,15 @@ def main(argv=None):
     posted, failed = [], []
     try:
         container = None
-        if not a.fb_only:
+        if "Instagram" in targets:
             try:
                 container = upload_instagram(a.reel, ig_text,
                                              cover_ms=a.cover_ms)
             except (Exception, SystemExit) as e:
                 failed.append(("Instagram", e))
         # Instagram transcodes the container after its bytes land; the whole
-        # Facebook flow runs inside that wait instead of after it.
-        if not a.ig_only:
+        # Facebook and YouTube flows run inside that wait instead of after it.
+        if "Facebook" in targets:
             cover = None
             try:
                 if a.cover_ms:
@@ -514,6 +798,13 @@ def main(argv=None):
                         os.remove(cover)
                     except OSError as e:
                         print("  ! could not remove cover %s: %s" % (cover, e))
+        if yt:
+            try:
+                publish_youtube(a.reel, yt_title, yt_desc, yt_tags,
+                                publish=not a.draft)
+                posted.append("YouTube")
+            except (Exception, SystemExit) as e:
+                failed.append(("YouTube", e))
         if container:
             try:
                 publish_instagram(*container, publish=not a.draft)
