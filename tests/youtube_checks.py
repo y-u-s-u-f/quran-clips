@@ -5,10 +5,12 @@
 The title and description stay inside the API's limits, the upload is one
 session POST then one PUT of the file's bytes, a token for the wrong channel
 uploads nothing, and --youtube-login keeps only the callback carrying its own
-state and writes the refresh token owner-only.
+state, waits on no idle connection, and writes the refresh token owner-only,
+and only for the right channel with both scopes granted.
 """
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
@@ -50,13 +52,13 @@ class Meta(unittest.TestCase):
         self.assertEqual(tags[-1], "Quran")
 
     def test_long_span_drops_the_ayat(self):
-        # The first span of al-Baqarah whose full caption is over 5000 chars.
-        b = next(b for b in range(2, 287) if len(publish.caption(
-            2, 1, b, RECITER)) > publish.YT_DESC_MAX)
-        _, desc, _ = publish.youtube_meta(2, 1, b, RECITER)
-        self.assertEqual(desc, publish.caption(2, 1, b, RECITER,
+        # 2:1-9's full caption is under 5000 characters but over the API's
+        # 5000 bytes.
+        self.assertLess(len(publish.caption(2, 1, 9, RECITER)), 5000)
+        _, desc, _ = publish.youtube_meta(2, 1, 9, RECITER)
+        self.assertEqual(desc, publish.caption(2, 1, 9, RECITER,
                                                with_ayat=False))
-        self.assertLessEqual(len(desc), publish.YT_DESC_MAX)
+        self.assertLessEqual(len(desc.encode()), 5000)
 
     def test_refusals(self):
         for title in ("x" * (publish.YT_TITLE_MAX + 1), "a <b>"):
@@ -118,85 +120,88 @@ class Upload(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
 
+def callback(redirect, state, code="good"):
+    urllib.request.urlopen(redirect + "?" + urllib.parse.urlencode(
+        {"state": state, "code": code}), timeout=5)
+
+
 class Login(unittest.TestCase):
-    def test_state_checked_and_token_private(self):
+    def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        client = os.path.join(tmp.name, "client.json")
-        with open(client, "w") as f:
+        self.client = os.path.join(tmp.name, "client.json")
+        with open(self.client, "w") as f:
             json.dump({"installed": {"client_id": "cid",
                                      "client_secret": "sec"}}, f)
-        token_file = os.path.join(tmp.name, "sub", "token.json")
-        exchanged = []
+        self.token_file = os.path.join(tmp.name, "sub", "token.json")
+        self.exchanged = []
 
+    def login(self, hit, channel="UCmine", scope=" ".join(publish.YT_SCOPES)):
+        """youtube_login against a browser that runs hit(redirect, state)."""
         def browser(url):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            redirect = q["redirect_uri"][0]
-
-            def hit():
-                for path in ("favicon.ico", "?state=wrong&code=bad",
-                             "?" + urllib.parse.urlencode({
-                                 "state": q["state"][0], "code": "good"})):
-                    try:
-                        urllib.request.urlopen(redirect + path, timeout=5)
-                    except urllib.error.HTTPError:
-                        pass
-            threading.Thread(target=hit).start()
+            threading.Thread(target=hit, args=(q["redirect_uri"][0],
+                                               q["state"][0])).start()
             return True
 
         def token(fields):
-            exchanged.append(fields)
-            return {"access_token": "a", "refresh_token": "r"}
+            self.exchanged.append(fields)
+            return {"access_token": "a", "refresh_token": "r", "scope": scope}
 
-        with patch.dict(os.environ, {"YT_CLIENT_SECRET": client,
-                                     "YT_TOKEN_FILE": token_file,
+        with patch.dict(os.environ, {"YT_CLIENT_SECRET": self.client,
+                                     "YT_TOKEN_FILE": self.token_file,
                                      "YT_CHANNEL_ID": "UCmine"}), \
                 patch.object(publish.webbrowser, "open", browser), \
                 patch.object(publish, "token_request", token), \
                 patch.object(publish, "youtube_channel",
-                             return_value=("UCmine", "Mine")):
+                             return_value=(channel, "Mine")):
             publish.youtube_login()
-        self.assertEqual([f["code"] for f in exchanged], ["good"])
-        self.assertIn("code_verifier", exchanged[0])
-        with open(token_file) as f:
+
+    def test_state_checked_and_token_private(self):
+        def hit(redirect, state):
+            for path in ("favicon.ico", "?state=wrong&code=bad"):
+                try:
+                    urllib.request.urlopen(redirect + path, timeout=5)
+                except urllib.error.HTTPError as e:
+                    e.close()
+            callback(redirect, state)
+
+        self.login(hit)
+        self.assertEqual([f["code"] for f in self.exchanged], ["good"])
+        self.assertIn("code_verifier", self.exchanged[0])
+        with open(self.token_file) as f:
             saved = json.load(f)
         self.assertEqual((saved["type"], saved["refresh_token"]),
                          ("authorized_user", "r"))
-        self.assertEqual(os.listdir(os.path.dirname(token_file)),
+        self.assertEqual(os.listdir(os.path.dirname(self.token_file)),
                          ["token.json"])
         if os.name != "nt":     # Windows keeps no POSIX mode bits
-            self.assertEqual(stat.S_IMODE(os.stat(token_file).st_mode),
+            self.assertEqual(stat.S_IMODE(os.stat(self.token_file).st_mode),
                              0o600)
 
-    def test_wrong_channel_keeps_the_old_token(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        client = os.path.join(tmp.name, "client.json")
-        with open(client, "w") as f:
-            json.dump({"installed": {"client_id": "c", "client_secret": "s"}},
-                      f)
-        token_file = os.path.join(tmp.name, "token.json")
-        with open(token_file, "w") as f:
-            f.write("old")
+    def test_refused_login_keeps_the_old_token(self):
+        os.makedirs(os.path.dirname(self.token_file))
+        for case in ({"channel": "UCother"},
+                     # Google's consent screen lets youtube.upload be unticked.
+                     {"scope": publish.YT_SCOPES[1]}):
+            with self.subTest(**case):
+                with open(self.token_file, "w") as f:
+                    f.write("old")
+                with self.assertRaises(SystemExit):
+                    self.login(callback, **case)
+                with open(self.token_file) as f:
+                    self.assertEqual(f.read(), "old")
 
-        def browser(url):
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            threading.Thread(target=urllib.request.urlopen, args=(
-                q["redirect_uri"][0] + "?" + urllib.parse.urlencode(
-                    {"state": q["state"][0], "code": "c"}),)).start()
+    def test_idle_connection_does_not_block_the_callback(self):
+        # A browser may open a connection it never sends on.
+        def hit(redirect, state):
+            with socket.create_connection(
+                    ("127.0.0.1", urllib.parse.urlparse(redirect).port)):
+                callback(redirect, state)
 
-        with patch.dict(os.environ, {"YT_CLIENT_SECRET": client,
-                                     "YT_TOKEN_FILE": token_file,
-                                     "YT_CHANNEL_ID": "UCmine"}), \
-                patch.object(publish.webbrowser, "open", browser), \
-                patch.object(publish, "token_request", return_value={
-                    "access_token": "a", "refresh_token": "r"}), \
-                patch.object(publish, "youtube_channel",
-                             return_value=("UCother", "Other")), \
-                self.assertRaises(SystemExit):
-            publish.youtube_login()
-        with open(token_file) as f:
-            self.assertEqual(f.read(), "old")
+        with patch.object(publish, "YT_LOGIN_TIMEOUT_S", 2):
+            self.login(hit)
+        self.assertTrue(os.path.exists(self.token_file))
 
 
 if __name__ == "__main__":

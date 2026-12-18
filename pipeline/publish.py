@@ -107,7 +107,8 @@ YT_SCOPES = ("https://www.googleapis.com/auth/youtube.upload",
 # Outside the repo so a fresh clone (a branch under test) reuses the sign-in.
 YT_TOKEN_DEFAULT = os.path.join("~", ".config", "quran-clips",
                                 "youtube-token.json")
-# The API's own limits, both in characters; neither may hold "<" or ">".
+# The API's own limits: the title in characters, the description in UTF-8
+# bytes (two per Arabic letter); neither may hold "<" or ">".
 YT_TITLE_MAX = 100
 YT_DESC_MAX = 5000
 YT_CATEGORY = "22"      # People & Blogs
@@ -400,7 +401,7 @@ def publish_facebook(path, text, publish=True, cover=None):
 # --- YouTube ---------------------------------------------------------------
 def youtube_meta(surah, a0, a1, reciter, title=None):
     """-> (title, description, tags). The description is the Facebook
-    caption; past YouTube's 5000 characters it drops the ayat, as Instagram's
+    caption; past YouTube's 5000 bytes it drops the ayat, as Instagram's
     does."""
     if title is None:
         # "Tilawa min" (a recitation from), escaped as invariant 1 asks:
@@ -408,14 +409,14 @@ def youtube_meta(surah, a0, a1, reciter, title=None):
         title = "\u062a\u0644\u0627\u0648\u0629 \u0645\u0646 %s - %s" % (
             quran.surah_name_ar(surah, plain=True), reciter.strip())
     desc = caption(surah, a0, a1, reciter)
-    if len(desc) > YT_DESC_MAX:
+    if len(desc.encode()) > YT_DESC_MAX:
         desc = caption(surah, a0, a1, reciter, with_ayat=False)
-        print("  ! full caption is over YouTube's %d characters: its "
+        print("  ! full caption is over YouTube's %d bytes: its "
               "description drops the quoted ayat and keeps the tafsir."
               % YT_DESC_MAX)
-    if len(desc) > YT_DESC_MAX:
+    if len(desc.encode()) > YT_DESC_MAX:
         raise SystemExit("even the tafsir alone is over YouTube's %d "
-                         "characters." % YT_DESC_MAX)
+                         "bytes." % YT_DESC_MAX)
     if len(title) > YT_TITLE_MAX:
         raise SystemExit("YouTube title is %d chars, over %d: pass --yt-title"
                          % (len(title), YT_TITLE_MAX))
@@ -512,7 +513,9 @@ def youtube_login():
         def log_message(self, *_):
             pass
 
-    srv = http.server.HTTPServer(("127.0.0.1", 0), Callback)
+    # A thread per connection: a browser's idle preconnect must not hold the
+    # real callback behind it.
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Callback)
     srv.timeout = 1
     redirect = "http://127.0.0.1:%d/" % srv.server_port
     url = "%s?%s" % (YT_AUTH, urllib.parse.urlencode({
@@ -541,6 +544,12 @@ def youtube_login():
         "client_secret": client["client_secret"]})
     if "refresh_token" not in tok:
         raise SystemExit("Google issued no refresh token: %s" % sorted(tok))
+    # The consent screen lets each scope be unticked; refuse before saving.
+    missing = set(YT_SCOPES) - set(tok.get("scope", "").split())
+    if missing:
+        raise SystemExit("Google granted no %s: sign in again and allow "
+                         "every permission; nothing saved"
+                         % ", ".join(sorted(missing)))
     # Checked before anything is written, so signing in with the wrong
     # account leaves a working token in place.
     cid, name = youtube_channel(tok["access_token"])
@@ -608,8 +617,10 @@ def publish_youtube(path, title, desc, tags, publish=True):
     got = v["status"]["privacyStatus"]
     print("  youtube: https://youtu.be/%s (%s)" % (v["id"], got))
     if got != privacy:
-        raise SystemExit("youtube: video %s is %s, not %s" % (v["id"], got,
-                                                              privacy))
+        raise SystemExit("youtube: video %s uploaded as %s, not %s (Google "
+                         "keeps an unaudited API project's uploads private: "
+                         ".env.example). It exists: a re-run uploads a "
+                         "duplicate." % (v["id"], got, privacy))
     return v["id"]
 
 
