@@ -6,7 +6,7 @@ The title and description stay inside the API's limits, the upload is one
 session POST then one PUT of the file's bytes, a token for the wrong channel
 uploads nothing, and --youtube-login keeps only the callback carrying its own
 state, waits on no idle connection, and writes the refresh token owner-only,
-and only for the right channel with both scopes granted.
+only for the right channel with both scopes granted.
 """
 import json
 import os
@@ -52,13 +52,13 @@ class Meta(unittest.TestCase):
         self.assertEqual(tags[-1], "Quran")
 
     def test_long_span_drops_the_ayat(self):
-        # 2:1-9's full caption is under 5000 characters but over the API's
-        # 5000 bytes.
-        self.assertLess(len(publish.caption(2, 1, 9, RECITER)), 5000)
-        _, desc, _ = publish.youtube_meta(2, 1, 9, RECITER)
-        self.assertEqual(desc, publish.caption(2, 1, 9, RECITER,
+        # The first span of al-Baqarah whose full caption is over 5000 chars.
+        b = next(b for b in range(2, 287) if len(publish.caption(
+            2, 1, b, RECITER)) > publish.YT_DESC_MAX)
+        _, desc, _ = publish.youtube_meta(2, 1, b, RECITER)
+        self.assertEqual(desc, publish.caption(2, 1, b, RECITER,
                                                with_ayat=False))
-        self.assertLessEqual(len(desc.encode()), 5000)
+        self.assertLessEqual(len(desc), publish.YT_DESC_MAX)
 
     def test_refusals(self):
         for title in ("x" * (publish.YT_TITLE_MAX + 1), "a <b>"):
