@@ -500,7 +500,7 @@ PERLIN_PORT = GPU and platform.machine() == "arm64"
 
 # Wall seconds of bake per second of map, at 1920x1080/30. The two axis maps
 # bake concurrently, so a fresh bake costs this once, not once per axis.
-HEAT_BAKE_RATE = 0.8 if PERLIN_PORT else 6.3
+HEAT_BAKE_RATE = 1.3 if PERLIN_PORT else 6.3
 
 
 def heat_map_name(axis, seed, span):
