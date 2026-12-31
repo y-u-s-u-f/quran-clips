@@ -64,8 +64,8 @@ reciter's ibtida'-restart (breaking off and repeating a phrase) leaves
 the first utterance with no reference word to claim it -- the alignment
 times only the second, seconds late. That case is corrected here from
 whisper.json, which DOES transcribe both utterances: two consecutive
-segments carrying the same words are the restart, and the phrase's
-opening word is pulled back onto the first of them. Only segments inside
+segments, or runs of segments, carrying the same words are the restart, and
+the phrase's opening word is pulled back onto the first. Only segments inside
 the reel's own trim window count, since a long recording repeats short
 phrases outside it. It cannot be found in the confidence scores
 instead -- a long held madd scores just as low.
@@ -109,6 +109,8 @@ HEAD_MAX = 0.25            # a hand-set trim looser than this gets called out
 # clean ones -51.6 and -61.5 over those same floors.
 HEAD_FLOOR_MARGIN = 6.0    # dB above the local floor = inside the onset ramp
 TAIL_PAD = 0.30
+REPEAT_RUN = 4             # most segments in one utterance of a restart
+REPEAT_WORDS = 4           # fewest in a run of several; under it Whisper loops
 ENV_STEP = 0.05            # RMS bin, seconds
 
 
@@ -258,20 +260,30 @@ def find_repeats(whisper_path, t0, t1=None):
     utterances; the mushaf reference has the phrase once, so forced alignment
     can only ever claim one of them -- this is where the other one is.
 
-    Only segments inside the aligned window count. The transcript covers the
-    whole source, and a long recording repeats short phrases (a takbir, an
-    ayah from elsewhere) outside the reel; those map to negative
+    Whisper may also cut the two utterances at different words (measured on
+    Taa-Haa 20:52: 6 + 5 words, then 11), so consecutive RUNS of segments
+    match too, from REPEAT_WORDS words.
+
+    Only segments inside the aligned window count. The transcript covers more
+    than the reel, and a long recording repeats short phrases (a takbir, an
+    ayah from elsewhere) outside it; those map to negative
     reel-relative times that apply_repeats would drag real words back to.
     Measured on a 954s Fajr: 11 out-of-window matches put the opening word at
     -628.60s and took every card's timing with it."""
-    segments = json.load(open(whisper_path, encoding="utf-8")).get("segments", [])
+    segments = generate.load_transcript(whisper_path, t0, t1).get("segments", [])
     end = t1 if t1 is not None else float("inf")
     segments = [s for s in segments if t0 <= s["t0"] <= end]
+    toks = [tuple(quran.tokens(s["text"])) for s in segments]
     out = []
-    for a, b in zip(segments, segments[1:]):
-        toks = tuple(quran.tokens(a["text"]))
-        if toks and toks == tuple(quran.tokens(b["text"])):
-            out.append((a["t0"] - t0, b["t0"] - t0, toks))
+    for i in range(len(segments)):
+        for j in range(i + 1, min(i + 1 + REPEAT_RUN, len(segments))):
+            said = sum(toks[i:j], ())
+            ends = (range(j + 1, j + 1 + REPEAT_RUN)
+                    if len(said) >= REPEAT_WORDS else [i + 2])
+            if said and any(sum(toks[j:k], ()) == said for k in ends):
+                out.append((segments[i]["t0"] - t0, segments[j]["t0"] - t0,
+                            said))
+                break
     return out
 
 
@@ -411,6 +423,13 @@ def align(config_path, force=False):
               % (quran.surah_name(surah), surah, a0, a1,
                  os.path.basename(config_path)))
 
+    # Read before the model loads: a transcript that did not hear this reel is
+    # refused here. A `recitation` aligns each restart as its own words, so
+    # there is nothing to repair.
+    repeats = []
+    if os.path.exists(cfg["whisper"]) and not cfg["recitation"]:
+        repeats = find_repeats(cfg["whisper"], t0, t1)
+
     ref_text = " ".join(words)
     print("aligning %d mushaf words (%s %d:%d-%d) against %s"
           % (len(words), quran.surah_name(surah), surah, a0, a1,
@@ -437,15 +456,11 @@ def align(config_path, force=False):
                          "cannot map 1:1" % (len(results), len(words)))
 
     # Before the auto-trim shift below, while `results` and the transcript
-    # still share the alignment window's clock. A `recitation` aligns each
-    # restart as its own words, so there is nothing to repair.
-    if os.path.exists(cfg["whisper"]) and not cfg["recitation"]:
-        for k, was, now in apply_repeats(results,
-                                         find_repeats(cfg["whisper"], t0, t1),
-                                         words):
-            print("  repeated phrase: %s starts at %.2fs, not %.2fs "
-                  "(reciter restarted; caption now covers both)"
-                  % (words[k], now, was))
+    # still share the alignment window's clock.
+    for k, was, now in apply_repeats(results, repeats, words):
+        print("  repeated phrase: %s starts at %.2fs, not %.2fs "
+              "(reciter restarted; caption now covers both)"
+              % (words[k], now, was))
 
     if auto_trim:
         duration = generate.get_video_info(cfg["input"])["duration"]
