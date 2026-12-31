@@ -17,6 +17,7 @@ Contents:
 """
 import collections
 import math
+import os
 import random
 import subprocess
 import sys
@@ -466,7 +467,7 @@ def by_layer(chain):
 # ---------------------------------------------------------------------------
 SNOW_REF_H = 405.0          # band height the forensics were measured at
 SNOW_NX = 256               # noise tile width, texels (as shipped by the app)
-SNOW_WORKERS = 8            # threads drawing the loop; past it x264 is the limit
+SNOW_WORKERS = min(8, os.cpu_count() or 1)      # past 8, x264 is the limit
 
 
 def _snow_tile(nx, ny, seed):
