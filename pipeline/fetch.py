@@ -9,7 +9,8 @@
                                                            download a section
 
 Produces sources/<id>/:
-    source.mp4      the video (downloaded, or the local file linked in)
+    source.mp4      the video (downloaded, or the local file linked in under
+                    its own extension; see fetch_local for what is copied)
     captions.srt    YouTube's Arabic auto-captions, only when YouTube has them
     captions.none   sentinel: captions resolved and YouTube has none (or the
                     fetch was a --timestamps section), so a re-fetch of a
@@ -173,6 +174,21 @@ def ensure_aac(path, info, dst=None):
         raise SystemExit("could not transcode %s audio to AAC" % path)
     os.replace(tmp, dst)
     return True
+
+
+def to_mkv(src, info, dst):
+    """Stream-copy `src` (`info` is probe(src)) into Matroska at `dst`, its
+    audio as AAC. trim_media seeks in Matroska exactly, where a cut straight
+    out of a .ts opened up to 217ms off. +genpts: AVI stores no timestamps,
+    and one with B-frames does not mux without them."""
+    print("  video   : copied into Matroska, not re-encoded")
+    acodec = ["copy"] if info["audio"] == "aac" else ["aac", "-b:a", "192k"]
+    with generate.part_file(dst) as part:
+        if subprocess.run([ffmpeg(), "-hide_banner", "-nostats", "-loglevel",
+                           "error", "-y", "-fflags", "+genpts", "-i", src,
+                           "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy",
+                           "-c:a"] + acodec + [part]).returncode:
+            raise SystemExit("could not copy %s into Matroska" % src)
 
 
 def usable(path):
@@ -404,7 +420,9 @@ def link(src, dst):
 def fetch_local(path, out_dir):
     """Link the file in place (`link`). A non-AAC .mp4 gets an AAC copy
     instead (ensure_aac -- the deadlock is an MP4-container one, so other
-    containers are linked as-is). The user's own file is never touched."""
+    containers are linked as-is), and a container outside SOURCE_NAMES
+    (.mts, .ts, .avi, .flv, .3gp) a Matroska one, above generate.FPS only
+    (to_mkv). The user's own file is never touched."""
     src = os.path.abspath(path)
     if not os.path.isfile(src):
         raise SystemExit("not a file: %s" % src)
@@ -414,6 +432,9 @@ def fetch_local(path, out_dir):
     if fix_audio or ext == ".m4v":
         ext = ".mp4"
     names = generate.SOURCE_NAMES
+    remux = "source" + ext not in names and info["fps"] > generate.FPS
+    if remux:
+        ext = ".mkv"
     if "source" + ext not in names:
         raise SystemExit("%s: unsupported extension; use one of %s"
                          % (src, " ".join(n[6:] for n in names)))
@@ -427,6 +448,8 @@ def fetch_local(path, out_dir):
             return
     if fix_audio:
         ensure_aac(src, info, dst)
+    elif remux:
+        to_mkv(src, info, dst)
     else:
         how = link(src, dst)
         print("  video   : %s -> %s  %s  (%s)"

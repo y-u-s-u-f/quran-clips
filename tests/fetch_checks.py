@@ -4,7 +4,8 @@
 
 Windows refuses os.symlink without Developer Mode or admin rights, and a hard
 link cannot cross drives: fetch.py must still take the file in. A 60fps file
-goes in as it is, and generate.trim_media's cut of it is 30fps.
+goes in as it is, or as a copy in Matroska when the stages do not read its
+container, and generate.trim_media's cut of it is 30fps.
 """
 import os
 import subprocess
@@ -35,11 +36,12 @@ class LocalIntake(unittest.TestCase):
         self.tmp.cleanup()
 
     def clip(self, name, fps):
+        """Half a second of flat grey that brightens with every frame."""
         path = os.path.join(self.tmp.name, name)
         subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i",
-                        "testsrc2=s=64x48:r=%d" % fps, "-f", "lavfi", "-i",
-                        "sine", "-t", "0.5", "-c:v", "libx264", "-c:a", "aac",
-                        path], check=True)
+                        "color=s=64x48:r=%d,geq=16+400*T:128:128" % fps,
+                        "-f", "lavfi", "-i", "sine", "-t", "0.5", "-c:v",
+                        "libx264", "-c:a", "aac", path], check=True)
         return path
 
     def cut(self, src, **kw):
@@ -83,6 +85,29 @@ class LocalIntake(unittest.TestCase):
             self.assertEqual((info["fps"], info["duration"]), (30.0, 0.4))
             _, argv = self.cut(at_30, thumb=thumb)
             self.assertNotIn("fps=", " ".join(argv))
+
+    def test_other_container_copied_above_fps(self):
+        def greys(path):
+            return subprocess.run(
+                [FFMPEG, "-v", "error", "-i", path, "-f", "rawvideo",
+                 "-fps_mode", "passthrough", "-pix_fmt", "gray", "-"],
+                check=True, capture_output=True).stdout[::64 * 48]
+
+        for ext in ("mts", "avi"):
+            with self.subTest(ext), tempfile.TemporaryDirectory() as out:
+                src = self.clip("clip60." + ext, 60)
+                fetch.fetch_local(src, out)
+                self.assertEqual(os.listdir(out), ["source.mkv"])
+                want = greys(src)
+                self.assertEqual(sorted(set(want)), list(want))
+                dst = os.path.join(out, "source.mkv")
+                self.assertEqual(greys(dst), want)
+                with patch.object(G, "TRIM_CACHE", out):
+                    first = greys(G.trim_media(dst, 0.2, None))[0]
+                # 0.2s is source frame 12: the cut opens within one of it
+                self.assertTrue(want[11] - 1 <= first <= want[13] + 1)
+                with self.assertRaisesRegex(SystemExit, "unsupported"):
+                    fetch.fetch_local(self.clip("clip30." + ext, 30), out)
 
     def test_rotated_source_reads_as_shown(self):
         src = os.path.join(self.tmp.name, "rotated.mp4")
