@@ -48,6 +48,7 @@ cannot CONNECT-tunnel https, so for proxied hosts download the full video
 instead and use the reel config's `trim`.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -304,11 +305,36 @@ def _resolve(url, proxy=None, client=None):
 
 
 def parse_ts(spec):
-    """'MM:SS' / 'HH:MM:SS' / bare seconds -> a string yt-dlp understands."""
-    spec = spec.strip()
-    if not re.fullmatch(r"[\d:.]+", spec):
+    """'MM:SS' / 'HH:MM:SS' / bare seconds -> seconds."""
+    if not re.fullmatch(r"(\d+:){0,2}\d+(\.\d+)?", spec.strip()):
         raise SystemExit("bad timestamp %r" % spec)
-    return spec
+    return sum(float(p) * 60 ** i
+               for i, p in enumerate(reversed(spec.split(":"))))
+
+
+def missing(path, info, length):
+    """The first part `path` (`info` is its probe) lacks, by its packet times,
+    or None: ffmpeg drops what it cannot get of an HLS section and exits 0.
+    A section must run to `length` seconds. A whole video (0) is held only to
+    2s, because a pause of its own would come back on every run. Real sources
+    step by up to 0.042s, and their tracks end within 0.16s of each other."""
+    limits = {"video": (0.5 if length else 2) + 2 / (info["fps"] or 1)}
+    if info["audio"]:
+        limits["audio"] = 0.05 if length else 2
+    times = {track: [0.0] for track in limits}
+    for row in subprocess.run(
+            [ffprobe(), "-v", "error", "-show_entries",
+             "packet=codec_type,dts_time", "-of", "csv=p=0", path],
+            capture_output=True, text=True).stdout.split():
+        track, t = row.split(",")[:2]
+        if track in times:
+            times[track].append(float(t))
+    end = max(length, *(ts[-1] for ts in times.values()))
+    for track, ts in times.items():
+        for a, b in [*zip(ts, ts[1:]), (ts[-1] + 0.15, end)]:
+            if b - a > limits[track]:
+                return "no %s from %.1fs to %.1fs" % (track, a, b)
+    return None
 
 
 def fetch_youtube(vid, out_dir, proxy=None, timestamps=None, client=None):
@@ -339,13 +365,16 @@ def fetch_youtube(vid, out_dir, proxy=None, timestamps=None, client=None):
     print("  client  : %s (offers %dp)" % (client, best_height(meta)))
     print("  %s | %ss | %s" % (meta.get("title"), meta.get("duration"),
                               meta.get("uploader") or meta.get("channel")))
-    fd, info = tempfile.mkstemp(suffix=".info.json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    if meta.get("is_live"):
+        raise SystemExit("%s is still live: fetch it when it has ended" % vid)
+    with tempfile.TemporaryDirectory(prefix=".fetch-", dir=out_dir,
+                                     ignore_cleanup_errors=True) as work:
+        info = os.path.join(work, "info.json")
+        with open(info, "w", encoding="utf-8") as fh:
             fh.write(out)
         _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid)
-    finally:
-        os.remove(info)
+    for killed in glob.glob(os.path.join(glob.escape(out_dir), ".fetch-*")):
+        shutil.rmtree(killed, ignore_errors=True)
 
 
 def _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid):
@@ -357,13 +386,24 @@ def _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid):
         print("  video   : %s  %s  (reused)"
               % (os.path.relpath(dst, ROOT), describe(media)))
     else:
+        # Moved into place once it is checked: a source.mp4 is always whole.
+        final, dst = dst, os.path.join(os.path.dirname(info), "source.mp4")
+        # Waits of 1, 2, 4, 8, then 10s stretch 10 retries over a 60s outage.
         args = ["--load-info-json", info, "-f", FORMAT, "-S", SORT,
                 "--merge-output-format", "mp4",
-                "-o", os.path.join(out_dir, "source.%(ext)s")]
+                "--abort-on-unavailable-fragments",
+                "--retry-sleep", "http:exp=1:10",
+                "-o", os.path.splitext(dst)[0] + ".%(ext)s"]
+        length = 0
         if timestamps:
             a, _, b = timestamps.partition("-")
-            args = ["--download-sections",
-                    "*%s-%s" % (parse_ts(a), parse_ts(b))] + args
+            a, b = parse_ts(a), parse_ts(b)
+            # YouTube rounds its duration.
+            length = min(b, (meta.get("duration") or b + 2) - 2) - a
+            args = ["--download-sections", "*%s-%s" % (a, b),
+                    "--downloader-args", "ffmpeg_i:-reconnect 1 "
+                    "-reconnect_on_network_error 1 -reconnect_delay_max 15 "
+                    "-rw_timeout 20000000"] + args
         rc, _, _ = _run_ytdlp(args, proxy)
         media = usable(dst) if rc == 0 else None
         if not media:
@@ -371,6 +411,10 @@ def _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid):
                 "download failed for %s (file %s)" % (
                     vid, "missing" if not os.path.exists(dst)
                     else "present but stub/unprobeable -- not accepted"))
+        hole = missing(dst, media, length)
+        if hole:
+            raise RuntimeError("download has %s -- not accepted; run it again"
+                               % hole)
         want = min(best_height(meta), 1080)
         if media["height"] < want:
             os.remove(dst)
@@ -381,8 +425,9 @@ def _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid):
             media = probe(dst)
         elif ensure_aac(dst, media):
             media = probe(dst)
+        os.replace(dst, final)
         print("  video   : %s  %s"
-              % (os.path.relpath(dst, ROOT), describe(media)))
+              % (os.path.relpath(final, ROOT), describe(media)))
 
     if os.path.exists(srt):
         print("  captions: %s  (reused)" % os.path.relpath(srt, ROOT))
