@@ -369,7 +369,11 @@ def emissions_for(src, size, mtime_ns, t0, t1):
     with tempfile.TemporaryDirectory(prefix="quran-align-") as tmp:
         wav = os.path.join(tmp, "audio.wav")
         extract_window(src, wav, t0, t1)
-        return generate_emissions(model, load_audio(wav, model.dtype, model.device))
+        # On a CPU, one 30s window at a time peaks at a third of the memory the
+        # package's 4 take, for about 5% more time on a 17 min window.
+        return generate_emissions(
+            model, load_audio(wav, model.dtype, model.device),
+            batch_size=4 if model.device.type == "cuda" else 1)
 
 
 def align(config_path, force=False):
