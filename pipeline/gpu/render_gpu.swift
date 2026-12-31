@@ -16,10 +16,12 @@
 //   OUT    video-only H.264 (VideoToolbox) .mov, or with --raw the
 //          uncompressed planes of every frame (ffmpeg plane order)
 //   --tap  render LABEL instead of [vout]; prints its pixel format
+//        render_gpu --perlin SRC SECONDS   the heat bake's frames, y4m on stdout
 // Prints the picture's colour tags as JSON on stdout (render_common.mux
 // writes them into the stream). Built by ./install.sh into tools/render_gpu.
 import AVFoundation
 import CoreVideo
+import CryptoKit
 import Foundation
 import ImageIO
 import Metal
@@ -223,6 +225,122 @@ func parseGraph(_ fc: String) -> [Chain] {
         chains.append(Chain(ins: ins, filters: filters, outs: outs))
     }
     return chains
+}
+
+// ---------------------------------------------------------------------------
+// ffmpeg's `perlin` source (libavfilter/vsrc_perlin.c, perlin.c), one frame
+// per core, for render_bars' heat bake. Same doubles in the same order, with
+// addingProduct exactly where ffmpeg's arm64 build has fmadd;
+// tests/heat_parity.py holds the frames to ffmpeg's.
+// ---------------------------------------------------------------------------
+@inline(__always) func fade(_ t: Double) -> Double {
+    t * t * t * (10.0).addingProduct(t, (-15.0).addingProduct(t, 6))
+}
+@inline(__always) func lerp(_ a: Double, _ b: Double, _ x: Double) -> Double { a.addingProduct(x, b - a) }
+// grad() as slope * x + rest: only x varies along a lattice cell's row
+@inline(__always) func grad(_ hash: Int, _ y: Double, _ z: Double) -> (s: Double, c: Double) {
+    let h = hash & 15, first = h & 1 == 0, second = h & 2 == 0
+    if h < 8 { let v = h < 4 ? y : z; return (first ? 1 : -1, second ? v : -v) }
+    if h == 12 || h == 14 { return (second ? 1 : -1, y) }
+    return (0, (first ? y : -y) + (second ? z : -z))
+}
+
+// ff_perlin_init's seeded permutation, off av_lfg_init / av_lfg_get
+func perlinPermutation(_ seed: UInt32) -> [Int] {
+    var state = [UInt32](repeating: 0, count: 64), md5 = [UInt8](repeating: 0, count: 16)
+    for i in stride(from: 8, to: 64, by: 4) {
+        for k in 0..<4 { md5[k] = UInt8(truncatingIfNeeded: seed >> (8 * k)) }
+        md5[4] = UInt8(i)
+        md5 = Array(Insecure.MD5.hash(data: md5))
+        for k in 0..<16 { state[i + k / 4] |= UInt32(md5[k]) << (8 * (k % 4)) }
+    }
+    var left = Array(0..<256), p: [Int] = []
+    for i in 0..<256 {
+        state[i & 63] = state[(i - 24) & 63] &+ state[(i - 55) & 63]
+        let r = Int(state[i & 63] % UInt32(256 - i))
+        p.append(left[r])
+        left[r] = left[255 - i]
+    }
+    return p + p
+}
+
+/// `render_gpu --perlin SRC SECONDS`: the frames as gray y4m on stdout.
+func perlin(_ src: String, seconds: Int) {
+    let o = parseGraph(src)[0].filters[0]
+    func opt(_ k: String) -> Double { o.kv[k].flatMap(Double.init) ?? { die("perlin needs a numeric \(k)") }() }
+    let size = (o.kv["size"] ?? "").split(separator: "x").compactMap { Int($0) }
+    let known: Set = ["size", "rate", "octaves", "persistence", "xscale", "yscale", "tscale", "random_mode", "seed"]
+    guard o.name == "perlin", size.count == 2, Set(o.kv.keys) == known, o.kv["random_mode"] == "seed" else { die("\(src) not ported") }
+    let (w, h, rate, octaves) = (size[0], size[1], Int(opt("rate")), Int(opt("octaves")))
+    let (xscale, yscale, tscale) = (opt("xscale"), opt("yscale"), opt("tscale"))
+    let perm = perlinPermutation(UInt32(opt("seed")))
+    // per octave: its amplitude, and along x each column's place in its cell
+    var amp = [1.0], cells: [[(xi: Int, from: Int, to: Int)]] = []
+    for _ in 1..<octaves { amp.append(amp.last! * opt("persistence")) }
+    let norm = amp.reduce(0, +)
+    let xf = UnsafeMutablePointer<Double>.allocate(capacity: w * octaves), xu = UnsafeMutablePointer<Double>.allocate(capacity: w * octaves)
+    for k in 0..<octaves {
+        cells.append([])
+        for j in 0..<w {
+            let x = xscale * Double(j) / Double(w) * Double(1 << k), xi = Int(x)
+            xf[k * w + j] = x - Double(xi)
+            xu[k * w + j] = fade(x - Double(xi))
+            if cells[k].last?.xi == xi { cells[k][cells[k].count - 1].to = j + 1 } else { cells[k].append((xi, j, j + 1)) }
+        }
+    }
+    func draw(_ n: Int, _ out: UnsafeMutablePointer<UInt8>) {
+        let total = UnsafeMutablePointer<Double>.allocate(capacity: w)
+        defer { total.deallocate() }
+        let t = tscale * (Double(n + 1) * (1 / Double(rate)))   // pts is counted up before it is read
+        perm.withUnsafeBufferPointer { p in
+            for i in 0..<h {
+                total.initialize(repeating: 0, count: w)
+                for k in 0..<octaves {
+                    let y = yscale * Double(i) / Double(h) * Double(1 << k), z = t * Double(1 << k), a = amp[k]
+                    let yi = Int(y) & 255, y0 = y - Double(Int(y)), y1 = y0 - 1, v = fade(y0)
+                    let zi = Int(z) & 255, z0 = z - Double(Int(z)), z1 = z0 - 1, u = fade(z0)
+                    let fx = xf + k * w, ux = xu + k * w
+                    for cell in cells[k] {
+                        let l = p[cell.xi & 255], r = p[(cell.xi & 255) + 1]
+                        let l0 = p[l + yi], l1 = p[l + yi + 1], r0 = p[r + yi], r1 = p[r + yi + 1]
+                        let a0 = grad(p[l0 + zi], y0, z0), b0 = grad(p[r0 + zi], y0, z0)
+                        let a1 = grad(p[l1 + zi], y1, z0), b1 = grad(p[r1 + zi], y1, z0)
+                        let a2 = grad(p[l0 + zi + 1], y0, z1), b2 = grad(p[r0 + zi + 1], y0, z1)
+                        let a3 = grad(p[l1 + zi + 1], y1, z1), b3 = grad(p[r1 + zi + 1], y1, z1)
+                        for j in cell.from..<cell.to {
+                            let x0 = fx[j], x1 = x0 - 1, x = ux[j]
+                            let e0 = lerp(a0.c.addingProduct(a0.s, x0), b0.c.addingProduct(b0.s, x1), x)
+                            let e1 = lerp(a1.c.addingProduct(a1.s, x0), b1.c.addingProduct(b1.s, x1), x)
+                            let e2 = lerp(a2.c.addingProduct(a2.s, x0), b2.c.addingProduct(b2.s, x1), x)
+                            let e3 = lerp(a3.c.addingProduct(a3.s, x0), b3.c.addingProduct(b3.s, x1), x)
+                            total[j] = total[j].addingProduct((lerp(lerp(e0, e1, v), lerp(e2, e3, v), u) + 1) / 2, a)
+                        }
+                    }
+                }
+                for j in 0..<w { out[i * w + j] = UInt8(total[j] / norm * 255) }
+            }
+        }
+    }
+    // a ring of frames drawn at once, written in order
+    let slots = ProcessInfo.processInfo.activeProcessorCount, frames = seconds * rate
+    let ring = (0..<slots).map { _ in (px: UnsafeMutablePointer<UInt8>.allocate(capacity: w * h), done: DispatchSemaphore(value: 0)) }
+    let queue = DispatchQueue(label: "perlin", attributes: .concurrent)
+    func start(_ n: Int) {
+        if n < frames { queue.async { draw(n, ring[n % slots].px); ring[n % slots].done.signal() } }
+    }
+    print("YUV4MPEG2 W\(w) H\(h) F\(rate):1 A1:1 Cmono")
+    for n in 0..<slots { start(n) }
+    for n in 0..<frames {
+        ring[n % slots].done.wait()
+        print("FRAME")
+        guard fwrite(ring[n % slots].px, 1, w * h, stdout) == w * h else { die("perlin: write failed") }
+        start(n + slots)
+    }
+    guard fflush(stdout) == 0 else { die("perlin: write failed") }
+}
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--perlin" {
+    perlin(CommandLine.arguments[2], seconds: Int(CommandLine.arguments[3]) ?? { die("--perlin SRC SECONDS") }())
+    exit(0)
 }
 
 // ---------------------------------------------------------------------------

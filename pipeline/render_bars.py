@@ -20,6 +20,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageFont, features
@@ -32,9 +33,9 @@ sys.path.insert(0, HERE)
 import fx as FX  # noqa: E402
 from generate import part_file, run  # noqa: E402
 from render_common import (FADE_IN_S, FADE_OUT_S, FFMPEG,  # noqa: E402
-                           FPS, PORTRAIT_H, PORTRAIT_PAD, PORTRAIT_W,
-                           PROBE, encode, fit_pt, hard_shadow, norm_ar,
-                           start_audio, source_chain, trim_to_ink)
+                           FPS, GPU, GPU_BIN, PORTRAIT_H, PORTRAIT_PAD,
+                           PORTRAIT_W, PROBE, encode, fit_pt, hard_shadow,
+                           norm_ar, start_audio, source_chain, trim_to_ink)
 
 if not features.check("raqm"):
     sys.exit("FATAL: Pillow lacks RAQM (HarfBuzz+FriBiDi) -- Arabic would be "
@@ -558,6 +559,52 @@ def cached_heat_spans():
     return out
 
 
+def perlin_encode(seed, w, h, span, out, gpu=GPU):
+    """`span` seconds of the heat's perlin field through ffmpeg into `out`
+    (its output arguments) -> True on success. The frames are those of
+    `-f lavfi -i perlin=...`, which computes on one core; both paths here use
+    them all (tests/heat_parity.py holds each to it).
+
+    macOS: render_gpu's port, piped in. Elsewhere: ffmpeg's own perlin, one
+    source per frame. A source's first frame is at t = tscale/rate, so frame
+    n of the field is the first frame of a source at tscale * n -- the same
+    double, tscale being a power of two. `loop` holds that frame, so the
+    source never computes a second one. Each graph runs on its own thread and
+    makes every k-th frame; vstack + untile puts them back in order."""
+    c = FX_CFG["heat"]
+    if gpu:
+        gen = subprocess.Popen(
+            [GPU_BIN, "--perlin", FX.heat_perlin_src(c, w, h, FPS, seed),
+             str(span)], stdout=subprocess.PIPE)
+        r = subprocess.run([FFMPEG, "-v", "error", "-y", "-i", "-"] + out,
+                           stdin=gen.stdout)
+        gen.stdout.close()      # ffmpeg gone early: SIGPIPE ends render_gpu
+        return gen.wait() == 0 and r.returncode == 0
+    k = max(2, min(os.cpu_count() or 2, 16))        # vstack takes 2 or more
+    rows = -(-span * FPS // k)
+    graphs = []
+    for g in range(k):
+        ns = [g + 1 + k * i for i in range(rows)]
+        graphs.append("".join(
+            "%s,loop=-1:1,trim=end_frame=1[f%d];" % (FX.heat_perlin_src(
+                dict(c, tscale=c["tscale"] * n), w, h, FPS, seed), n)
+            for n in ns) + "".join("[f%d]" % n for n in ns)
+            + "concat=n=%d[g%d]" % (rows, g))
+    graphs.append("".join("[g%d]" % g for g in range(k))
+                  + "vstack=%d,untile=1x%d,setpts=N/%d/TB[v]" % (k, k, FPS))
+    with tempfile.TemporaryDirectory(prefix="perlin-") as tmp:
+        args = []
+        for i, graph in enumerate(graphs):
+            path = os.path.join(tmp, "%d.txt" % i)
+            with open(path, "w") as f:
+                f.write(graph)
+            args += ["-/filter_complex", path]
+        return subprocess.run(
+            [FFMPEG, "-v", "error", "-y"] + args
+            + ["-map", "[v]", "-r", str(FPS), "-t", str(span)]
+            + out).returncode == 0
+
+
 def heat_layers(dur):
     """The two perlin displacement maps heat needs, baked to mp4 and cached.
 
@@ -574,17 +621,13 @@ def heat_layers(dur):
     """
     span, paths = heat_map_paths(dur)
     os.makedirs(os.path.dirname(paths[0]), exist_ok=True)
-    c = FX_CFG["heat"]
 
     def bake(axis, seed, path):
-        src = FX.heat_perlin_src(c, CANVAS_W, CANVAS_H, FPS, seed)
         with part_file(path) as part:
-            r = subprocess.run(
-                [FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", src,
-                 "-t", str(span), "-an", "-c:v", "libx264", "-crf", "8",
-                 "-preset", "medium", "-pix_fmt", "yuv420p", part])
-            if r.returncode:
-                sys.exit("ffmpeg heat-map bake failed")
+            if not perlin_encode(seed, CANVAS_W, CANVAS_H, span, [
+                    "-an", "-c:v", "libx264", "-crf", "8",
+                    "-preset", "medium", "-pix_fmt", "yuv420p", part]):
+                sys.exit("heat-map bake failed")
 
     todo = [(axis, seed, path)
             for (axis, seed), path in zip(heat_axes(), paths)
