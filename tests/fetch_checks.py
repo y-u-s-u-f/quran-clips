@@ -93,7 +93,7 @@ class LocalIntake(unittest.TestCase):
                  "-fps_mode", "passthrough", "-pix_fmt", "gray", "-"],
                 check=True, capture_output=True).stdout[::64 * 48]
 
-        for ext in ("mts", "avi"):
+        for ext in ("mts", "ts", "avi", "flv", "3gp"):
             with self.subTest(ext), tempfile.TemporaryDirectory() as out:
                 src = self.clip("clip60." + ext, 60)
                 fetch.fetch_local(src, out)
