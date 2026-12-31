@@ -356,21 +356,26 @@ def part_file(path):
 
 # ---------- media ----------------------------------------------------------
 
+def shown_size(v):
+    """An ffprobe video stream's (width, height) as ffmpeg decodes it: with a
+    phone's rotation applied. (0, 0) for no stream."""
+    w, h = v.get("width", 0), v.get("height", 0)
+    turned = any(d.get("rotation", 0) % 180 == 90
+                 for d in v.get("side_data_list", []))
+    return (h, w) if turned else (w, h)
+
+
 def get_video_info(path):
-    """Frame size as shown (ffmpeg's decode applies a phone's rotation),
-    average frame rate, chroma siting and duration. An audio-only input has no
-    video stream, so width/height come back 0 and run_config refuses it: every
-    style renders over footage."""
+    """Frame size (`shown_size`), average frame rate, chroma siting and
+    duration. An audio-only input has no video stream, so width/height come
+    back 0 and run_config refuses it: every style renders over footage."""
     out = run([FFPROBE, "-v", "error", "-select_streams", "v:0",
                "-show_entries", "stream=width,height,avg_frame_rate,"
                "chroma_location:stream_side_data=rotation",
                "-show_entries", "format=duration", "-of", "json", path]).stdout
     data = json.loads(out)
     v = (data.get("streams") or [{}])[0]
-    w, h = v.get("width", 0), v.get("height", 0)
-    if any(d.get("rotation", 0) % 180 == 90
-           for d in v.get("side_data_list", [])):
-        w, h = h, w
+    w, h = shown_size(v)
     num, den = map(int, v.get("avg_frame_rate", "0/0").split("/"))
     return {"width": w, "height": h, "fps": num / den if den else 0.0,
             "chroma": v.get("chroma_location", "unspecified"),

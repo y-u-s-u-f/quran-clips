@@ -3,7 +3,7 @@
     python3 pipeline/transcribe.py sources/<id>      (or just the bare <id>)
     python3 pipeline/transcribe.py sources/<id> --force
 
-Reads sources/<id>/source.mp4 and writes, next to it:
+Reads sources/<id>/source.* and writes, next to it:
 
     whisper.json    {"words": [{"w","t0","t1","p"}...], "segments": [...],
                      "backend": ..., "model": ...}

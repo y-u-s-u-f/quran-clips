@@ -68,6 +68,13 @@ class LocalIntake(unittest.TestCase):
         self.assertEqual(os.stat(dst).st_mtime_ns,
                          os.stat(self.src).st_mtime_ns)
 
+    def test_source_the_stages_read_first_is_kept(self):
+        dst = self.take()
+        self.src = os.path.join(self.tmp.name, "clip.mov")
+        os.link(dst, self.src)
+        fetch.fetch_local(self.src, self.out)
+        self.assertEqual(os.listdir(self.out), ["source.mp4"])
+
     def test_high_frame_rate_capped_in_the_cut(self):
         at_30, self.src = self.src, self.clip("clip60.mp4", 60)
         dst = self.take()

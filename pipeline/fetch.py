@@ -113,11 +113,13 @@ def slugify(name):
 
 def probe(path):
     """One ffprobe: {"duration", "width", "height", "fps", "audio"} of the
-    file and its first video / first audio stream; 0 / "" for whatever is
-    missing or unprobeable. Stale once the file changes -- probe again."""
+    file and its first video (its size as shown) / first audio stream; 0 / ""
+    for whatever is missing or unprobeable. Stale once the file changes --
+    probe again."""
     p = subprocess.run([ffprobe(), "-v", "error", "-show_entries",
                         "format=duration:stream=codec_type,codec_name,width,"
-                        "height,avg_frame_rate", "-of", "json", path],
+                        "height,avg_frame_rate:stream_side_data=rotation",
+                        "-of", "json", path],
                        capture_output=True, text=True)
     info = {"duration": 0.0, "width": 0, "height": 0, "fps": 0.0, "audio": ""}
     try:
@@ -133,7 +135,8 @@ def probe(path):
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)
     try:
         num, _, den = v["avg_frame_rate"].partition("/")
-        info.update(width=int(v["width"]), height=int(v["height"]),
+        w, h = generate.shown_size(v)
+        info.update(width=w, height=h,
                     fps=float(num) / (float(den or 1) or 1.0))
     except (TypeError, ValueError, KeyError):
         pass
@@ -410,14 +413,18 @@ def fetch_local(path, out_dir):
     fix_audio = ext in (".mp4", ".m4v") and info["audio"] not in ("aac", "")
     if fix_audio or ext == ".m4v":
         ext = ".mp4"
-    dst = os.path.join(out_dir, "source" + ext)
-    if os.path.basename(dst) not in generate.SOURCE_NAMES:
+    names = generate.SOURCE_NAMES
+    if "source" + ext not in names:
         raise SystemExit("%s: unsupported extension; use one of %s"
-                         % (src, " ".join(n[6:] for n in generate.SOURCE_NAMES)))
-    if os.path.islink(dst) or os.path.exists(dst):
-        print("  video   : %s  %s  (already present, untouched)"
-              % (os.path.relpath(dst, ROOT), describe(probe(dst))))
-        return
+                         % (src, " ".join(n[6:] for n in names)))
+    dst = os.path.join(out_dir, "source" + ext)
+    # The stages read the first name present, so an earlier one hides `dst`.
+    for name in names[:names.index("source" + ext) + 1]:
+        have = os.path.join(out_dir, name)
+        if os.path.lexists(have):
+            print("  video   : %s  %s  (already present, untouched)"
+                  % (os.path.relpath(have, ROOT), describe(probe(have))))
+            return
     if fix_audio:
         ensure_aac(src, info, dst)
     else:
