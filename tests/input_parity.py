@@ -17,10 +17,10 @@ tags with ffmpeg 9.1's own render of the graph -- exact, no tolerance:
     topleft    top-left chroma siting, which trim_media converts to left
 
 then runs generate.run_config end to end with no `trim:` off the sources
-AVFoundation cannot read (H.264 in MKV, VP9 in WebM, AV1 in mp4): each must
-render, and the delivered mp4's colr box must carry the SPS's tags. One
-no-`trim:` config also runs --verify-only, whose verification block must be
-the full render's.
+AVFoundation cannot read (H.264 in MKV, VP9 in WebM, AV1 in mp4) and a 60fps
+one: each must render, and the delivered mp4's colr box must carry the SPS's
+tags. The MKV and the 60fps config also run --verify-only, whose verification
+block must be the full render's.
 
 Nothing is golden here, so nothing is blessed: a failure is render_gpu
 leaving ffmpeg's arithmetic. On macOS the H.264 MKV renders once more on
@@ -134,8 +134,8 @@ CASES = [
     ("topleft-horizontal", topleft, text("horizontal", False, None)),
 ]
 
-# (name, file, encoder argv, -vf): sources only ffmpeg decodes here, and a
-# 10-bit HDR one render_gpu refuses uncut
+# (name, file, encoder argv, -vf): sources only ffmpeg decodes here, a 10-bit
+# HDR one render_gpu refuses uncut, and a 60fps one trim_media cuts at 30
 E2E = [
     ("h264-mkv", "src.mkv", X264, TAGGED),
     ("vp9-webm", "src.webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime",
@@ -143,6 +143,7 @@ E2E = [
     ("av1-mp4", "src-av1.mp4", ["-c:v", "libsvtav1", "-preset", "12",
                                 "-pix_fmt", "yuv420p"], TAGGED),
     ("hevc-hlg-10bit", "src-hlg.mp4") + X265_HLG,
+    ("h264-60fps", "src-60.mp4", X264, TAGGED + ",fps=60"),
 ]
 E2E_DUR = 2.0
 
@@ -236,7 +237,7 @@ def e2e(tmp):
             try:
                 log = run(cfg, tmp)
                 proxy = (run(cfg, tmp, verify_only=True)
-                         if name == "h264-mkv" else None)
+                         if name in ("h264-mkv", "h264-60fps") else None)
             except (Exception, SystemExit) as e:
                 ok = False
                 print("FAIL  e2e %s: %r" % (name, e), file=sys.stderr)
