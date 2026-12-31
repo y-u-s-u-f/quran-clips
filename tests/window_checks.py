@@ -261,6 +261,24 @@ class Restarts(unittest.TestCase):
     def test_one_segment_each(self):
         self.assertEqual(self.times((0, 1), (0, 1)), [(0.0, 10.0)])
 
+    def test_a_segment_with_no_words_starts_no_utterance(self):
+        none = (0, 0)
+        for cuts, want in (
+                ((none, (0, 8), (0, 8)), (10.0, 20.0)),
+                ((none, none, none, (0, 8), (0, 8)), (30.0, 40.0)),
+                (((0, 8), none, (0, 8)), (0.0, 20.0)),
+                (((0, 3), none, (3, 8), none, (0, 8)), (0.0, 40.0))):
+            with self.subTest(cuts):
+                self.assertEqual(self.times(*cuts), [want])
+
+    def test_each_restart_matches_once(self):
+        half = (0, 3), (3, 8)
+        self.assertEqual(self.times(*half, *half, (0, 3)), [(0.0, 20.0)])
+        self.assertEqual(self.times(*half, *half, *half),
+                         [(0.0, 20.0), (20.0, 40.0)])
+        self.assertEqual(self.times((0, 8), (0, 8), (0, 8)),
+                         [(0.0, 10.0), (10.0, 20.0)])
+
     def test_short_loops_and_near_misses(self):
         self.assertEqual(self.times((0, 1), (1, 3), (0, 3)), [])
         self.assertEqual(self.times((0, 3), (3, 8), (0, 7)), [])

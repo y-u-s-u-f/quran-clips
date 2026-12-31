@@ -274,15 +274,21 @@ def find_repeats(whisper_path, t0, t1=None):
     end = t1 if t1 is not None else float("inf")
     segments = [s for s in segments if t0 <= s["t0"] <= end]
     toks = [tuple(quran.tokens(s["text"])) for s in segments]
-    out = []
+    out, again = [], 0      # `again`: the segment the last match repeats from
     for i in range(len(segments)):
         for j in range(i + 1, min(i + 1 + REPEAT_RUN, len(segments))):
             said = sum(toks[i:j], ())
+            # A run from inside an utterance already matched is that restart
+            # again, a few words late.
             ends = (range(j + 1, j + 1 + REPEAT_RUN)
-                    if len(said) >= REPEAT_WORDS else [i + 2])
-            if said and any(sum(toks[j:k], ()) == said for k in ends):
+                    if len(said) >= REPEAT_WORDS and i >= again else [i + 2])
+            # Whisper writes some segments with no Arabic word in them: no
+            # utterance starts at one.
+            if toks[i] and toks[j] and any(sum(toks[j:k], ()) == said
+                                           for k in ends):
                 out.append((segments[i]["t0"] - t0, segments[j]["t0"] - t0,
                             said))
+                again = j
                 break
     return out
 
