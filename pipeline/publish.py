@@ -96,6 +96,12 @@ FINDER_LABEL_INDEX = 6
 # lit frame with the first card up.
 COVER_MS = 1550
 
+# When a publish call gets no clear answer: how long the platform has to say
+# what became of the post, and how many checks in a row (5 s apart) must say
+# "not out", since a post can land after its connection has dropped.
+CONFIRM_S = 300
+CONFIRM_NO = 12
+
 # YouTube Data API v3. youtube.upload posts; youtube.readonly is there only so
 # channels?mine=true can say WHICH channel a token posts to before it does.
 YT_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -239,8 +245,40 @@ def api(path, token, params=None, method="POST"):
     try:
         return json.load(urllib.request.urlopen(req, timeout=120))
     except urllib.error.HTTPError as e:
-        raise SystemExit("Graph %s %s failed:\n%s"
-                         % (method, path, e.read().decode()[:1500]))
+        raise SystemExit("Graph %s %s failed:\n%s" % (
+            method, path, e.read().decode()[:1500])) from e
+
+
+def publish_once(name, send, landed):
+    """send() is the call that puts the post out, so it is never repeated: a
+    second one can post twice. With no answer, or a 5xx, landed() asks the
+    platform: truthy once the post is out, False while it is not, None when
+    the platform cannot tell."""
+    try:
+        return send()
+    except (Exception, SystemExit) as e:
+        if isinstance(e.__cause__, urllib.error.HTTPError) \
+                and e.__cause__.code < 500:
+            raise
+        lost = e
+    print("  %s: no clear answer to the publish call; asking whether the "
+          "reel is out..." % name.lower())
+    no, deadline = 0, time.monotonic() + CONFIRM_S
+    while time.monotonic() < deadline:
+        try:
+            out = landed()
+        except (Exception, SystemExit):
+            out = None
+        if out:
+            return out
+        no = no + 1 if out is False else 0
+        if no == CONFIRM_NO:
+            raise lost
+        time.sleep(5)
+    raise SystemExit(
+        "%s did not answer the publish call clearly (%s) and cannot say "
+        "whether the reel is out. It may be: check %s before you run this "
+        "again, or it can post twice." % (name, lost, name))
 
 
 def rupload(url, token, path):
@@ -339,7 +377,18 @@ def publish_instagram(ig, token, cid, publish=True):
     if not publish:
         print("  instagram: container %s ready, NOT published (--draft)" % cid)
         return None
-    media = api("%s/media_publish" % ig, token, {"creation_id": cid})["id"]
+
+    def landed():
+        code = api(cid, token, {"fields": "status_code"},
+                   method="GET")["status_code"]
+        return {"PUBLISHED": True, "FINISHED": False, "ERROR": False,
+                "EXPIRED": False}.get(code)
+
+    media = publish_once("Instagram", lambda: api(
+        "%s/media_publish" % ig, token, {"creation_id": cid})["id"], landed)
+    if media is True:       # the media id was in the lost answer
+        print("  instagram: container %s is published" % cid)
+        return None
     try:
         link = api(media, token, {"fields": "permalink"}, method="GET")
     except (Exception, SystemExit) as e:
@@ -380,10 +429,23 @@ def publish_facebook(path, text, publish=True, cover=None):
             token, path)
     if cover:
         set_facebook_cover(token, vid, cover)
-    api("%s/video_reels" % page, token, {
-        "upload_phase": "finish", "video_id": vid,
-        "video_state": "PUBLISHED" if publish else "DRAFT",
-        "description": text})
+    state = "PUBLISHED" if publish else "DRAFT"
+
+    def landed():
+        st = api(vid, token, {"fields": "status"}, method="GET")["status"]
+        video, phase = st["video_status"], st["publishing_phase"]
+        if phase.get("publish_status") == state.lower():
+            return True
+        # An accepted finish waits for the encode, so "not_started" decides
+        # nothing until the video is ready.
+        if video in ("error", "expired", "upload_failed") or (
+                video == "ready" and phase["status"] == "not_started"):
+            return False
+        return None
+
+    publish_once("Facebook", lambda: api("%s/video_reels" % page, token, {
+        "upload_phase": "finish", "video_id": vid, "video_state": state,
+        "description": text}), landed)
     if not publish:
         print("  facebook: video %s saved as a DRAFT" % vid)
         return None
@@ -436,7 +498,7 @@ def google(req, timeout=120):
     except urllib.error.HTTPError as e:
         raise SystemExit("Google %s %s failed:\n%s" % (
             req.get_method(), req.full_url.split("?")[0],
-            e.read().decode()[:1500]))
+            e.read().decode()[:1500])) from e
 
 
 def token_request(fields):
@@ -609,10 +671,25 @@ def publish_youtube(path, title, desc, tags, publish=True):
             "X-Upload-Content-Length": str(size),
             "X-Upload-Content-Type": "video/mp4"}))
     print("  youtube: uploading %.1f MB..." % (size / 1e6))
-    v, _ = google(urllib.request.Request(
-        headers["Location"], data=blob, method="PUT", headers={
-            "Authorization": "Bearer %s" % token,
-            "Content-Type": "video/mp4"}), timeout=900)
+
+    def put(data, timeout, extra={}):
+        return google(urllib.request.Request(
+            headers["Location"], data=data, method="PUT", headers={
+                "Authorization": "Bearer %s" % token,
+                "Content-Type": "video/mp4", **extra}), timeout=timeout)[0]
+
+    def landed():
+        """An empty PUT: the video if the upload completed, else a 308 with
+        the range received. All of it received is a video still to come."""
+        try:
+            return put(b"", 120, {"Content-Range": "bytes */%d" % size})
+        except SystemExit as e:
+            if e.__cause__.code != 308:
+                raise
+            whole = "bytes=0-%d" % (size - 1)
+            return None if e.__cause__.headers.get("Range") == whole else False
+
+    v = publish_once("YouTube", lambda: put(blob, 900), landed)
     got = v["status"]["privacyStatus"]
     print("  youtube: https://youtu.be/%s (%s)" % (v["id"], got))
     if got != privacy:
@@ -816,7 +893,7 @@ def main(argv=None):
             mark_published(a.reel)
         if len(posted) < len(targets):
             print("  ! %s %s only" % (
-                "draft ready on" if a.draft else "went out to",
+                "draft ready on" if a.draft else "confirmed on",
                 " + ".join(posted) or "nothing"))
     if len(targets) == 1 and failed:
         raise failed[0][1]
