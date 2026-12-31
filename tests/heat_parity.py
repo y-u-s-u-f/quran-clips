@@ -2,16 +2,20 @@
 
     tools/render-venv/bin/python tests/heat_parity.py
 
-render_bars.perlin_encode computes the heat maps' perlin field on every core:
-tools/render_gpu's port on macOS, ffmpeg's own source once per frame
-elsewhere. Each must give the frames of the one-core source it stands for,
-`-f lavfi -i perlin=...`: same count, timing, SAR and bytes, no tolerance.
-Both axes' seeds, over the first second at the size the maps are baked at and
-over a whole MIN_HEAT_SPAN map at 96x54, whose late frames reach lattice cells
-the first second does not. The ffmpeg path runs on every system.
+On an Apple silicon Mac render_bars.perlin_encode takes the heat maps' perlin
+field from tools/render_gpu's port, which runs on every core. Its frames must
+be those of `-f lavfi -i perlin=...` on the local ffmpeg, live: same count,
+timing, SAR and bytes, no tolerance. Both axes' seeds, over the first second
+at the size the maps are baked at and over a whole MIN_HEAT_SPAN map at 96x54,
+whose late frames reach lattice cells the first second does not.
 
-On macOS a render_gpu that dies part way must fail the bake: what it wrote
-decodes as a valid short map.
+The port fuses the multiply-adds ffmpeg 9.1's arm64 build fuses. An ffmpeg
+built without them still passes: the last bit of a double decides no byte of
+a whole 1920x1080 60s pair of maps (measured, 7.5e9 samples).
+
+A render_gpu that dies part way must fail the bake: what it wrote decodes as
+a valid short map. Every other machine bakes from its own ffmpeg's perlin, so
+there this only runs that command.
 """
 import os
 import subprocess
@@ -25,7 +29,7 @@ sys.path.insert(0, HERE)
 import graph_parity as GP  # noqa: E402,F401  (puts pipeline/ on the path)
 import fx as FX  # noqa: E402
 import render_bars as RB  # noqa: E402
-from render_common import FFMPEG, FPS, GPU, GPU_BIN  # noqa: E402
+from render_common import FFMPEG, FPS, GPU_BIN  # noqa: E402
 
 MD5 = ["-pix_fmt", "gray", "-f", "framemd5"]
 SIZES = [(RB.CANVAS_W, RB.CANVAS_H, 1), (96, 54, RB.MIN_HEAT_SPAN)]
@@ -38,17 +42,14 @@ def read(path):
 
 def check(case):
     (w, h, span), (axis, seed), tmp = case
-    path = os.path.join(tmp, "%s-%d-" % (axis, w))
     src = FX.heat_perlin_src(RB.FX_CFG["heat"], w, h, FPS, seed)
+    got, want = (os.path.join(tmp, "%s-%d-%s" % (axis, w, n))
+                 for n in ("got", "want"))
     subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", src,
-                    "-t", str(span)] + MD5 + [path + "want"], check=True)
-    ok = True
-    for name, gpu in [("render_gpu", True)] * GPU + [("ffmpeg", False)]:
-        same = (RB.perlin_encode(seed, w, h, span, MD5 + [path + name], gpu)
-                and read(path + name) == read(path + "want"))
-        print("%s  %s %s map %dx%d, %d frames"
-              % ("OK  " if same else "FAIL", name, axis, w, h, span * FPS))
-        ok = ok and same
+                    "-t", str(span)] + MD5 + [want], check=True)
+    ok = RB.perlin_encode(src, span, MD5 + [got]) and read(got) == read(want)
+    print("%s  %s map %dx%d, %d frames"
+          % ("OK  " if ok else "FAIL", axis, w, h, span * FPS))
     return ok
 
 
@@ -58,8 +59,8 @@ def dies_part_way(tmp):
     with open(RB.GPU_BIN, "w") as f:
         f.write('#!/bin/sh\n"%s" --perlin "$2" 1\nexit 1\n' % GPU_BIN)
     os.chmod(RB.GPU_BIN, 0o755)
-    out = os.path.join(tmp, "short")
-    failed = not RB.perlin_encode(11, 96, 54, 2, MD5 + [out], True)
+    src = FX.heat_perlin_src(RB.FX_CFG["heat"], 96, 54, FPS, 11)
+    failed = not RB.perlin_encode(src, 2, MD5 + [os.path.join(tmp, "short")])
     print("%s  a render_gpu that dies part way fails the bake"
           % ("OK  " if failed else "FAIL"))
     return failed
@@ -71,9 +72,9 @@ def main():
                  for axis in RB.heat_axes()]
         with ThreadPoolExecutor(len(cases)) as ex:
             ok = all(list(ex.map(check, cases)))
-        if GPU:
+        if RB.PERLIN_PORT:
             ok = dies_part_way(tmp) and ok
-    sys.exit(0 if ok else "heat maps differ from ffmpeg's perlin")
+    sys.exit(0 if ok else "the heat bake's frames are not ffmpeg's perlin")
 
 
 if __name__ == "__main__":

@@ -18,9 +18,9 @@ Called by generate.py; not a standalone CLI.
 import colorsys
 import math
 import os
+import platform
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageFont, features
@@ -494,10 +494,13 @@ SNOW_CACHE = os.path.join(ROOT, "tools", "cache", "snow")
 # map-second per axis -- and no later reel pays perlin again.
 MIN_HEAT_SPAN = 60
 
+# render_gpu's perlin is a port of ffmpeg's arm64 build; every other machine
+# bakes from its own ffmpeg's.
+PERLIN_PORT = GPU and platform.machine() == "arm64"
+
 # Wall seconds of bake per second of map, at 1920x1080/30. The two axis maps
-# bake concurrently (`perlin` is single-threaded), so a fresh bake costs this
-# once, not once per axis.
-HEAT_BAKE_RATE = 6.3
+# bake concurrently, so a fresh bake costs this once, not once per axis.
+HEAT_BAKE_RATE = 0.8 if PERLIN_PORT else 6.3
 
 
 def heat_map_name(axis, seed, span):
@@ -559,50 +562,21 @@ def cached_heat_spans():
     return out
 
 
-def perlin_encode(seed, w, h, span, out, gpu=GPU):
-    """`span` seconds of the heat's perlin field through ffmpeg into `out`
-    (its output arguments) -> True on success. The frames are those of
-    `-f lavfi -i perlin=...`, which computes on one core; both paths here use
-    them all (tests/heat_parity.py holds each to it).
-
-    macOS: render_gpu's port, piped in. Elsewhere: ffmpeg's own perlin, one
-    source per frame. A source's first frame is at t = tscale/rate, so frame
-    n of the field is the first frame of a source at tscale * n -- the same
-    double, tscale being a power of two. `loop` holds that frame, so the
-    source never computes a second one. Each graph runs on its own thread and
-    makes every k-th frame; vstack + untile puts them back in order."""
-    c = FX_CFG["heat"]
-    if gpu:
-        gen = subprocess.Popen(
-            [GPU_BIN, "--perlin", FX.heat_perlin_src(c, w, h, FPS, seed),
-             str(span)], stdout=subprocess.PIPE)
-        r = subprocess.run([FFMPEG, "-v", "error", "-y", "-i", "-"] + out,
-                           stdin=gen.stdout)
-        gen.stdout.close()      # ffmpeg gone early: SIGPIPE ends render_gpu
-        return gen.wait() == 0 and r.returncode == 0
-    k = max(2, min(os.cpu_count() or 2, 16))        # vstack takes 2 or more
-    rows = -(-span * FPS // k)
-    graphs = []
-    for g in range(k):
-        ns = [g + 1 + k * i for i in range(rows)]
-        graphs.append("".join(
-            "%s,loop=-1:1,trim=end_frame=1[f%d];" % (FX.heat_perlin_src(
-                dict(c, tscale=c["tscale"] * n), w, h, FPS, seed), n)
-            for n in ns) + "".join("[f%d]" % n for n in ns)
-            + "concat=n=%d[g%d]" % (rows, g))
-    graphs.append("".join("[g%d]" % g for g in range(k))
-                  + "vstack=%d,untile=1x%d,setpts=N/%d/TB[v]" % (k, k, FPS))
-    with tempfile.TemporaryDirectory(prefix="perlin-") as tmp:
-        args = []
-        for i, graph in enumerate(graphs):
-            path = os.path.join(tmp, "%d.txt" % i)
-            with open(path, "w") as f:
-                f.write(graph)
-            args += ["-/filter_complex", path]
-        return subprocess.run(
-            [FFMPEG, "-v", "error", "-y"] + args
-            + ["-map", "[v]", "-r", str(FPS), "-t", str(span)]
-            + out).returncode == 0
+def perlin_encode(src, span, out):
+    """`span` seconds of the `src` perlin (FX.heat_perlin_src) through ffmpeg
+    into `out`, its output arguments -> True on success. ffmpeg's source runs
+    on one core; PERLIN_PORT pipes in render_gpu's port of it, which runs on
+    all of them and makes the same frames (tests/heat_parity.py)."""
+    cmd = [FFMPEG, "-v", "error", "-y"]
+    if not PERLIN_PORT:
+        return subprocess.run(cmd + ["-f", "lavfi", "-i", src, "-t", str(span)]
+                              + out).returncode == 0
+    # both must succeed: a render_gpu that dies part way leaves ffmpeg a
+    # valid, short map
+    with subprocess.Popen([GPU_BIN, "--perlin", src, str(span)],
+                          stdout=subprocess.PIPE) as gen:
+        enc = subprocess.run(cmd + ["-i", "-"] + out, stdin=gen.stdout)
+    return gen.returncode == 0 and enc.returncode == 0
 
 
 def heat_layers(dur):
@@ -611,9 +585,7 @@ def heat_layers(dur):
     Cached in HEAT_CACHE, not the reel's tmp, because unlike snow these depend
     on nothing about the reel: snow is tinted by the clip's own bar colour,
     while these are pure geometry from FX_CFG constants. Baked once on a
-    machine, every later reel reuses them. That matters because the bake is
-    the expensive part -- `perlin` is single-threaded and runs far slower
-    than realtime.
+    machine, every later reel reuses them.
 
     crf 8 on flat low-frequency noise, matching the snow loop's setting -- the
     maps are read back through a 2x bicubic upscale, which is far softer than
@@ -621,10 +593,12 @@ def heat_layers(dur):
     """
     span, paths = heat_map_paths(dur)
     os.makedirs(os.path.dirname(paths[0]), exist_ok=True)
+    c = FX_CFG["heat"]
 
     def bake(axis, seed, path):
+        src = FX.heat_perlin_src(c, CANVAS_W, CANVAS_H, FPS, seed)
         with part_file(path) as part:
-            if not perlin_encode(seed, CANVAS_W, CANVAS_H, span, [
+            if not perlin_encode(src, span, [
                     "-an", "-c:v", "libx264", "-crf", "8",
                     "-preset", "medium", "-pix_fmt", "yuv420p", part]):
                 sys.exit("heat-map bake failed")
@@ -640,9 +614,7 @@ def heat_layers(dur):
               "reuses it. fx: {heat: false} skips it."
               % (dur, span, "+".join(a for a, _s, _p in todo),
                  round(HEAT_BAKE_RATE * span / 60.0), span))
-        # `perlin` is single-threaded, so the two axis bakes overlap almost
-        # perfectly (measured 1.93x on a 4s-span pair); each thread only
-        # waits on its own ffmpeg.
+        # Both axes at once; each thread only waits on its own ffmpeg.
         with ThreadPoolExecutor(len(todo)) as ex:
             list(ex.map(lambda job: bake(*job), todo))
     return paths
