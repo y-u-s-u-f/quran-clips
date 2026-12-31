@@ -97,6 +97,8 @@ Per style: `vertical` (1080×1920) needs `crop:` + `face_bottom:` — generate r
 
 **fetch: "Sign in to confirm you're not a bot", or low resolution.** The bot check is per exit IP and per player client; fetch walks the clients itself and passes over any that offers under 720p (without a PO token only `web_embedded` reaches 1080p). Read the printed `client` and `WxH` before blaming the proxy pool. If every client lands short fetch stops and says so; for a genuinely low-res source pin one with `--client`, which takes whatever it offers. Pool + `--proxy` goes static residential → datacentre → fail; rotating exits cannot download. Prefer a full download plus `trim:` over `--timestamps` through an authenticated proxy.
 
+**fetch: "download failed" or "not accepted".** No damaged file is left, so run the same command again; it starts over. A full download waits out an outage of about a minute, a `--timestamps` section mostly does not. If a section keeps failing, fetch the full video and set `trim:`.
+
 ## Rules
 
 - No model-typed Arabic — it comes from `quran.py` only.
