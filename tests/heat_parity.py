@@ -10,8 +10,8 @@ at the size the maps are baked at and over a whole MIN_HEAT_SPAN map at 96x54,
 whose late frames reach lattice cells the first second does not.
 
 The port fuses the multiply-adds ffmpeg 9.1's arm64 build fuses. An ffmpeg
-built without them still passes: the last bit of a double decides no byte of
-a whole 1920x1080 60s pair of maps (measured, 7.5e9 samples).
+built without them should still pass: the port with every fuse split changes no
+byte of the first 240 1920x1080 frames of either map (1.0e9 samples).
 
 A render_gpu that dies part way must fail the bake: what it wrote decodes as
 a valid short map. Every other machine bakes from its own ffmpeg's perlin, so
