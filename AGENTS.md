@@ -25,6 +25,7 @@ Fourteen files under `pipeline/`. Nine are runnable scripts that read/write plai
 - **`OPTIMIZATIONS.md`** — render cost profile + rejected ideas; read before a performance change. Update in the same change.
 - **`todo.md`** — the open list.
 - **`sources/<id>/`** media untracked; configs tracked for two example sources (`hajri-23-taraweeh`, `YkXjYyKwHJ4`). **`reels/`** untracked; **`assets/`** fonts + editions.
+  - `fetch.py` puts a YouTube `source.mp4` here only after its check: yt-dlp works in that run's own `.fetch-*` folder beside it, and `missing` reads the packet times. A `--timestamps` section with a gap is refused; a gap in a whole video is a printed note. `tests/download_checks.py` holds this offline, against a local server that cuts connections, goes away and loses segments: run it after any edit to `fetch.py`.
 
 ## Invariants
 
