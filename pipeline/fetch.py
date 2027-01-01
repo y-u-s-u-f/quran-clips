@@ -315,9 +315,9 @@ def parse_ts(spec):
 def missing(path, info, length):
     """The first part `path` (`info` is its probe) lacks, by its packet times,
     or None: ffmpeg drops what it cannot get of an HLS section and exits 0.
-    A section must run to `length` seconds. A whole video (0) is held only to
-    2s, because a pause of its own would come back on every run. Real sources
-    step by up to 0.042s, and their tracks end within 0.16s of each other."""
+    A section must run to `length` seconds. In a whole video (0) yt-dlp refuses
+    a lost part itself, so only 2s or more is worth a note. Real sources step
+    by up to 0.042s, and their tracks end within 0.16s of each other."""
     limits = {"video": (0.5 if length else 2) + 2 / (info["fps"] or 1)}
     if info["audio"]:
         limits["audio"] = 0.05 if length else 2
@@ -412,9 +412,12 @@ def _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid):
                     vid, "missing" if not os.path.exists(dst)
                     else "present but stub/unprobeable -- not accepted"))
         hole = missing(dst, media, length)
-        if hole:
+        if hole and timestamps:
             raise RuntimeError("download has %s -- not accepted; run it again"
                                % hole)
+        if hole:
+            print("  note    : %s; YouTube's own pause, or a short track"
+                  % hole)
         want = min(best_height(meta), 1080)
         if media["height"] < want:
             os.remove(dst)

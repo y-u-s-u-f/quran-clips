@@ -149,6 +149,7 @@ class Download(unittest.TestCase):
                 self.said = "%s" % e
                 self.assertNotIn("source.mp4", os.listdir(out))
                 return None
+        self.said = quiet.getvalue()
         return subprocess.run(
             [FFMPEG, "-v", "error", "-i", os.path.join(out, "source.mp4"),
              "-c", "copy", "-f", "framemd5", "-"],
@@ -198,13 +199,16 @@ class Download(unittest.TestCase):
         self.assertWhole(self.fetch(*window, formats="v a"), *window,
                          formats="v a")
 
-    def test_short_track_lands_nothing(self):
-        for args in ((), ("--timestamps", "0:02-0:07")):
-            self.assertRefused("no audio from", *args, formats="hv 5s-ha")
-            self.assertIsNotNone(self.fetch(*args, formats="hv ha"))
+    def test_short_track_is_noted_or_refused(self):
+        window = ("--timestamps", "0:02-0:07")
+        self.assertRefused("no audio from", *window, formats="hv 5s-ha")
+        self.assertIsNotNone(self.fetch(*window, formats="hv ha"))
+        self.assertIsNotNone(self.fetch(formats="hv 5s-ha"))
+        self.assertIn("note    : no audio from 5.", self.said)
 
     def test_small_difference_is_accepted(self):
         self.assertIsNotNone(self.fetch(formats="hv 9s-ha", duration=60))
+        self.assertNotIn("note", self.said)
         self.assertIsNotNone(
             self.fetch("--timestamps", "0:04-0:12", duration=11.5))
 
