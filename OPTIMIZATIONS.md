@@ -65,6 +65,7 @@ What the stages around the render pay before any pixel moves.
 - **`align.py`** — takes several configs per invocation, so the 7.1s of start-up (1.0s torch, 4.9s the aligner package, 1.3s the MMS weights) is paid once for every reel cut from one source rather than once per reel. Configs sharing a source and window also share its extraction and MMS inference (`emissions_for`, the last window kept): the three hujurat-4-5 configs in one batch run 1 inference instead of 3, 19.6 -> 14.5s wall (best of three each, alongside other jobs; paired runs 33.1 -> 18.7, 48.2 -> 21.5), sidecars byte-identical.
 - **`publish.py`** — one `ffprobe` for the tags, the frame size and the duration `clamp_cover` needs.
 - **`install.py`** — a healthy setup rerun imports each ASR/alignment backend once and retains its result for the summary; only an installation attempt needs a second import. Per-import cost: `mlx_whisper` 2.3s, `ctc_forced_aligner, yaml` 15.2s (median of 3 under load), saving one of each on a healthy setup rerun. `--check` also imports each once.
+- **`align.py` memory**: on a CPU the MMS model takes one 30s window per batch (`emissions_for`); CUDA keeps the aligner package's 4. Peak footprint at 4 -> 1 per batch: 7.3 -> 2.1 GB on a 2 min window, 7.5 -> 2.3 GB on a 17 min source (M3 Max; resident 8.8 -> 3.6 GB there). The price is wall time on long windows: 14.2 -> 14.7s at 4 min, 38.9 -> 40.3s at 17 min (medians of 3; about 5% by the mean), with less CPU in both. A window under 30s is one batch either way, so a short reel gains nothing (1.7 GB at 26s). The sidecars are byte-identical on 27 configs, windows of 14s to 17 min. That is measured, not guaranteed: the model's raw outputs move by up to 0.007 with the batch size.
 
 ## Rejected
 
@@ -77,7 +78,6 @@ What the stages around the render pay before any pixel moves.
 - **`align_words` skeleton precompute**: ms at ~50×60.
 - **`heat` lutrgb before 2× upscale**: *worse* (28.4→29.2s CPU).
 - **Audio analysis passes**: 0.10s together.
-- **`align.py` memory**: already windowed; long auto-trim is a correctness hazard anyway.
 - **Letterbox pass at `slow`**: 54.97→58.32 dB vs the padded source for 10.9→17.5s CPU. Both are far above the 45 dB floor, and the input is already a crf-18 encode of the final pixels — the dB buys fidelity to a finished encode, not to the render.
 - **Scan's tint folded into its final `lutrgb`**: not identical in general -- `colorchannelmixer` rounds `lrintf` in float (half to even), `lutrgb`'s `round()` is double, half away from zero, so identity depends on the tint; it was worth ~6% of the glow+scan subset.
 - **Snow bake in a fork pool**: byte-identical and 8.8 -> 4.2s wall, but +65% CPU, once per bar colour (4.7s serial at the portrait canvas), and `fork` after importing Pillow on macOS is the hazard CPython moved its default off.
