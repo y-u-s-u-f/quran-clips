@@ -209,8 +209,9 @@ DEFAULTS = {
                                  # block hangs just below it; omit and the
                                  # block is centred on the frame instead.
 
-    "surah_header": False,       # vertical + horizontal: the calligraphic
-                                 # title of the reel's surah, near the top
+    "surah_header": False,       # vertical only: the calligraphic title of
+                                 # the reel's surah, centred near the top
+    "surah_header_offset": 0,    # px, + lower / - higher
 
     # bars style only ----------------------------------------------------
     "bar_color": None,           # "#RRGGBB"; default: derived from the footage
@@ -286,14 +287,15 @@ an error rather than a silent no-op.
     nudge:                          # per-caption timing fix, applied LAST
       - {group: 3, start: -1.8}     # keys: group (0-based card), start, end
 
+    # vertical only: surah_header (true = the calligraphic title of the
+    #   reel's surah, centred near the top; the surah is the span's, named or
+    #   auto-detected), surah_header_offset (px: + lower / - higher)
     # vertical + horizontal: arabic_font (uthmanic_hafs | thuluth),
     #   english_font (albertus | gentium), arabic_scale, english_scale
     #   (multipliers on the house 72pt Arabic / 33pt English caps),
     #   text_width_frac (raises the ink-width cap the fitted size is solved
     #   against, so a *_scale is not silently clipped by it),
     #   english_caps (true = ALL-CAPS, the reference reels' setting),
-    #   surah_header (true = the calligraphic title of the reel's surah near
-    #   the top; the surah is the span's, named or auto-detected),
     #   vignette (true | false), dim (0 untouched .. 1 black; 0.118 house),
     #   backing (true | false: the dark ellipse behind the caption block),
     #   caption_transition (seconds per card change, half fading the old
@@ -1135,8 +1137,12 @@ def check_shapes(cfg, path):
     if not isinstance(cfg["surah_header"], bool):
         bad("surah_header must be true or false, not %r"
             % (cfg["surah_header"],))
-    if cfg["surah_header"] and cfg["style"] == "bars":
-        bad("surah_header is for vertical and horizontal, not bars")
+    if not _num(cfg["surah_header_offset"]):
+        bad("surah_header_offset must be px, not %r"
+            % (cfg["surah_header_offset"],))
+    for key in ("surah_header", "surah_header_offset"):
+        if cfg[key] and cfg["style"] != "vertical":
+            bad("%s is for vertical, not %s" % (key, cfg["style"]))
     if not (_num(cfg["caption_transition"]) and cfg["caption_transition"] > 0):
         bad("caption_transition must be seconds > 0, not %r"
             % (cfg["caption_transition"],))
