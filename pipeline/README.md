@@ -27,7 +27,8 @@ pipeline/       fetch transcribe quran align crop generate letterbox publish
 assets/         fonts + mushaf/translation editions
 tests/          graph_parity.py (bars goldens), gpu_parity.py (render_gpu's
                 frames, every style), input_parity.py (odd sources against
-                live ffmpeg), wrap_parity.py (English wrap),
+                live ffmpeg), heat_parity.py (the heat bake against
+                ffmpeg's perlin), wrap_parity.py (English wrap),
                 youtube_checks.py (publish.py's YouTube path, offline)
 ```
 

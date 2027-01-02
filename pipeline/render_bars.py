@@ -18,6 +18,7 @@ Called by generate.py; not a standalone CLI.
 import colorsys
 import math
 import os
+import platform
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -32,9 +33,9 @@ sys.path.insert(0, HERE)
 import fx as FX  # noqa: E402
 from generate import part_file, run  # noqa: E402
 from render_common import (FADE_IN_S, FADE_OUT_S, FFMPEG,  # noqa: E402
-                           FPS, PORTRAIT_H, PORTRAIT_PAD, PORTRAIT_W,
-                           PROBE, encode, fit_pt, hard_shadow, norm_ar,
-                           start_audio, source_chain, trim_to_ink)
+                           FPS, GPU, GPU_BIN, PORTRAIT_H, PORTRAIT_PAD,
+                           PORTRAIT_W, PROBE, encode, fit_pt, hard_shadow,
+                           norm_ar, start_audio, source_chain, trim_to_ink)
 
 if not features.check("raqm"):
     sys.exit("FATAL: Pillow lacks RAQM (HarfBuzz+FriBiDi) -- Arabic would be "
@@ -493,10 +494,13 @@ SNOW_CACHE = os.path.join(ROOT, "tools", "cache", "snow")
 # map-second per axis -- and no later reel pays perlin again.
 MIN_HEAT_SPAN = 60
 
+# render_gpu's perlin is a port of ffmpeg's arm64 build; every other machine
+# bakes from its own ffmpeg's.
+PERLIN_PORT = GPU and platform.machine() == "arm64"
+
 # Wall seconds of bake per second of map, at 1920x1080/30. The two axis maps
-# bake concurrently (`perlin` is single-threaded), so a fresh bake costs this
-# once, not once per axis.
-HEAT_BAKE_RATE = 6.3
+# bake concurrently, so a fresh bake costs this once, not once per axis.
+HEAT_BAKE_RATE = 1.3 if PERLIN_PORT else 6.3
 
 
 def heat_map_name(axis, seed, span):
@@ -558,15 +562,30 @@ def cached_heat_spans():
     return out
 
 
+def perlin_encode(src, span, out):
+    """`span` seconds of the `src` perlin (FX.heat_perlin_src) through ffmpeg
+    into `out`, its output arguments -> True on success. ffmpeg's source runs
+    on one core; PERLIN_PORT pipes in render_gpu's port of it, which runs on
+    all of them and makes the same frames (tests/heat_parity.py)."""
+    cmd = [FFMPEG, "-v", "error", "-y"]
+    if not PERLIN_PORT:
+        return subprocess.run(cmd + ["-f", "lavfi", "-i", src, "-t", str(span)]
+                              + out).returncode == 0
+    # both must succeed: a render_gpu that dies part way leaves ffmpeg a
+    # valid, short map
+    with subprocess.Popen([GPU_BIN, "--perlin", src, str(span)],
+                          stdout=subprocess.PIPE) as gen:
+        enc = subprocess.run(cmd + ["-i", "-"] + out, stdin=gen.stdout)
+    return gen.returncode == 0 and enc.returncode == 0
+
+
 def heat_layers(dur):
     """The two perlin displacement maps heat needs, baked to mp4 and cached.
 
     Cached in HEAT_CACHE, not the reel's tmp, because unlike snow these depend
     on nothing about the reel: snow is tinted by the clip's own bar colour,
     while these are pure geometry from FX_CFG constants. Baked once on a
-    machine, every later reel reuses them. That matters because the bake is
-    the expensive part -- `perlin` is single-threaded and runs far slower
-    than realtime.
+    machine, every later reel reuses them.
 
     crf 8 on flat low-frequency noise, matching the snow loop's setting -- the
     maps are read back through a 2x bicubic upscale, which is far softer than
@@ -579,12 +598,10 @@ def heat_layers(dur):
     def bake(axis, seed, path):
         src = FX.heat_perlin_src(c, CANVAS_W, CANVAS_H, FPS, seed)
         with part_file(path) as part:
-            r = subprocess.run(
-                [FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", src,
-                 "-t", str(span), "-an", "-c:v", "libx264", "-crf", "8",
-                 "-preset", "medium", "-pix_fmt", "yuv420p", part])
-            if r.returncode:
-                sys.exit("ffmpeg heat-map bake failed")
+            if not perlin_encode(src, span, [
+                    "-an", "-c:v", "libx264", "-crf", "8",
+                    "-preset", "medium", "-pix_fmt", "yuv420p", part]):
+                sys.exit("heat-map bake failed")
 
     todo = [(axis, seed, path)
             for (axis, seed), path in zip(heat_axes(), paths)
@@ -597,9 +614,7 @@ def heat_layers(dur):
               "reuses it. fx: {heat: false} skips it."
               % (dur, span, "+".join(a for a, _s, _p in todo),
                  round(HEAT_BAKE_RATE * span / 60.0), span))
-        # `perlin` is single-threaded, so the two axis bakes overlap almost
-        # perfectly (measured 1.93x on a 4s-span pair); each thread only
-        # waits on its own ffmpeg.
+        # Both axes at once; each thread only waits on its own ffmpeg.
         with ThreadPoolExecutor(len(todo)) as ex:
             list(ex.map(lambda job: bake(*job), todo))
     return paths
