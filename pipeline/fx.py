@@ -15,10 +15,13 @@ Contents:
   render_snow      the Node Video "Snow" procedural shader, evaluated with
                    Pillow into a seamlessly-looping mp4
 """
+import collections
 import math
+import os
 import random
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageChops
 
@@ -464,6 +467,7 @@ def by_layer(chain):
 # ---------------------------------------------------------------------------
 SNOW_REF_H = 405.0          # band height the forensics were measured at
 SNOW_NX = 256               # noise tile width, texels (as shipped by the app)
+SNOW_WORKERS = min(8, os.cpu_count() or 1)      # past 8, x264 is the limit
 
 
 def _snow_tile(nx, ny, seed):
@@ -545,10 +549,21 @@ def render_snow(out_path, w, h, fps, cfg, tint_rgb):
          "-vf", f"crop={pw}:{ph_}:0:0", "-an", "-c:v", "libx264", "-crf", "8",
          "-preset", "medium", "-pix_fmt", "yuv420p", out_path],
         stdin=subprocess.PIPE)
-    for f in range(fld.nframes):
+
+    def rgb(f):
         v = fld.frame(f)
-        rgb = Image.merge("RGB", tuple(v.point(l) for l in chan_lut))
-        ff.stdin.write(rgb.tobytes())
+        return Image.merge("RGB", tuple(v.point(l) for l in chan_lut)).tobytes()
+
+    # Pillow's transform releases the GIL. The window bounds memory: a
+    # 1920x1080 frame is 6 MB and x264 may lag the field.
+    with ThreadPoolExecutor(SNOW_WORKERS) as ex:
+        ahead = collections.deque()
+        for f in range(fld.nframes):
+            ahead.append(ex.submit(rgb, f))
+            if len(ahead) == 2 * SNOW_WORKERS:
+                ff.stdin.write(ahead.popleft().result())
+        for frame in ahead:
+            ff.stdin.write(frame.result())
     ff.stdin.close()
     if ff.wait():
         sys.exit("ffmpeg snow encode failed")
