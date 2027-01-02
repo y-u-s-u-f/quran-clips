@@ -37,6 +37,8 @@ tests/          graph_parity.py (bars goldens), gpu_parity.py (render_gpu's
 
 ## Stages
 
+**transcribe.py** — the whole source, kept as `whisper.json` until `--force`. `--window A-B` hears only that stretch and 5s each side, for a reel already placed in a long source, and stamps what it heard as `window`. align.py and generate.py refuse a reel the stamp does not cover and print the command to run. A whole transcript answers every window, so `--window --force` refuses to replace one; a window outside the last one replaces it. Neither transcript is a sure way to find a restart: of 12 known ones (9 named by hand in configs), align.py repaired the same 1 off the whole source and off the reel's window. Listen for restarts, and name them with `recitation:`.
+
 **align.py** — `trim:` head is measured (0.12s before the first word); hand-set trim is reported, never moved; tail keeps 0.30s. With no `trim:` it aligns the whole source and writes the window back; with no span it identifies one from Whisper and writes it back too. Both only when the source is roughly the reel. Takes several configs at once (`sources/<id>/*.yaml`), sharing the model load. Without `whisper.json` an ibtidāʾ restart goes unrepaired, unless `recitation:` names it.
 
 Reusing a sidecar requires both its recorded trim and its exact stored mushaf words to match. `align.stale_note` re-aligns a named span with changed or missing words without `--force`, even at the same word count; `generate.load_forced_alignment` refuses it and asks for re-alignment.

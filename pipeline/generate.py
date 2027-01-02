@@ -456,13 +456,36 @@ def extract_audio(src, out_wav):
 
 # ---------- whisper words -> mushaf word timings ----------------------------
 
+def transcript_covers(data, t0, t1):
+    """Whether transcript `data` heard all of [t0, t1], t1 None for the
+    source's end. transcribe.py --window stamps what it heard as `window`;
+    a transcript of the whole source has no stamp."""
+    h0, h1 = data.get("window") or (0.0, None)
+    return h0 <= t0 and (h1 is None or (t1 is not None and t1 <= h1))
+
+
+def load_transcript(path, t0, t1):
+    """whisper.json, refused unless it heard all of the reel's window: a word
+    or a restart it did not hear would read as one never spoken."""
+    data = json.load(open(path, encoding="utf-8"))
+    if not transcript_covers(data, t0, t1):
+        raise SystemExit(
+            "%s heard only %s of the source and this reel is %s -- run "
+            "python3 pipeline/transcribe.py %s%s"
+            % (path, format_window(data["window"]), format_window((t0, t1)),
+               os.path.dirname(path),
+               "" if t1 is None else " --window %.2f-%.2f" % (t0, t1)))
+    return data
+
+
 def load_whisper_window(whisper_path, t0, t1):
     """The transcript's words inside [t0, t1), times shifted to window-relative.
 
-    whisper.json covers the WHOLE source; a reel covers its `trim` window.
+    whisper.json covers the source, or its `window` stamp; a reel covers its
+    `trim`.
     Words straddling an edge are kept and clamped -- dropping them would
     orphan the first or last caption word."""
-    data = json.load(open(whisper_path, encoding="utf-8"))
+    data = load_transcript(whisper_path, t0, t1)
     out = []
     for w in data["words"]:
         if w["t1"] <= t0 or (t1 is not None and w["t0"] >= t1):
