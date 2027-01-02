@@ -18,9 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw
 
-from generate import FFMPEG, part_file
+from generate import FFMPEG, FPS, part_file
 
-FPS = 30
 # One pair for picture and sound: the frame fades from/to black exactly as
 # the audio fades in and out (all three reference reels).
 FADE_IN_S, FADE_OUT_S = 0.3, 0.5

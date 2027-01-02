@@ -9,16 +9,15 @@
                                                            download a section
 
 Produces sources/<id>/:
-    source.mp4      the video (downloaded, or the local file linked in --
-                    re-encoded instead when it is above 30fps)
+    source.mp4      the video (downloaded, or the local file linked in under
+                    its own extension; see fetch_local for what is copied)
     captions.srt    YouTube's Arabic auto-captions, only when YouTube has them
     captions.none   sentinel: captions resolved and YouTube has none (or the
                     fetch was a --timestamps section), so a re-fetch of a
                     complete source never touches the network
 
-Everything is held to 30fps at intake: the reels render at 30, so surplus
-frames only cost decode and filter time in every stage downstream. A source
-above 30fps is re-encoded down once, here.
+The picture is never re-encoded here: generate.trim_media holds a reel's cut
+to 30fps, so a source above that pays for the reel's window alone.
 
 A hand-made source needs no fetch at all: create sources/<name>/ and put a
 source.mp4 in it.
@@ -61,10 +60,6 @@ from generate import envvar  # the one .env reader
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = os.path.join(ROOT, "sources")
-
-# Reels render at 30fps, so nothing above it survives to the screen. Held down
-# at intake -- once here -- rather than in every downstream decode.
-MAX_FPS = 30
 
 
 def yt_dlp():
@@ -119,11 +114,13 @@ def slugify(name):
 
 def probe(path):
     """One ffprobe: {"duration", "width", "height", "fps", "audio"} of the
-    file and its first video / first audio stream; 0 / "" for whatever is
-    missing or unprobeable. Stale once the file changes -- probe again."""
+    file and its first video (its size as shown) / first audio stream; 0 / ""
+    for whatever is missing or unprobeable. Stale once the file changes --
+    probe again."""
     p = subprocess.run([ffprobe(), "-v", "error", "-show_entries",
                         "format=duration:stream=codec_type,codec_name,width,"
-                        "height,avg_frame_rate", "-of", "json", path],
+                        "height,avg_frame_rate:stream_side_data=rotation",
+                        "-of", "json", path],
                        capture_output=True, text=True)
     info = {"duration": 0.0, "width": 0, "height": 0, "fps": 0.0, "audio": ""}
     try:
@@ -139,7 +136,8 @@ def probe(path):
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)
     try:
         num, _, den = v["avg_frame_rate"].partition("/")
-        info.update(width=int(v["width"]), height=int(v["height"]),
+        w, h = generate.shown_size(v)
+        info.update(width=w, height=h,
                     fps=float(num) / (float(den or 1) or 1.0))
     except (TypeError, ValueError, KeyError):
         pass
@@ -178,6 +176,21 @@ def ensure_aac(path, info, dst=None):
     return True
 
 
+def to_mkv(src, info, dst):
+    """Stream-copy `src` (`info` is probe(src)) into Matroska at `dst`, its
+    audio as AAC. trim_media seeks in Matroska exactly, where a cut straight
+    out of a .ts opened up to 217ms off. +genpts: AVI stores no timestamps,
+    and one with B-frames does not mux without them."""
+    print("  video   : copied into Matroska, not re-encoded")
+    acodec = ["copy"] if info["audio"] == "aac" else ["aac", "-b:a", "192k"]
+    with generate.part_file(dst) as part:
+        if subprocess.run([ffmpeg(), "-hide_banner", "-nostats", "-loglevel",
+                           "error", "-y", "-fflags", "+genpts", "-i", src,
+                           "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy",
+                           "-c:a"] + acodec + [part]).returncode:
+            raise SystemExit("could not copy %s into Matroska" % src)
+
+
 def usable(path):
     """probe(path) when the file is usable, else None. Usable means real size
     AND a probeable duration -- a stalled or stub fetch leaves a file that is
@@ -186,31 +199,6 @@ def usable(path):
         return None
     info = probe(path)
     return info if info["duration"] > 0 else None
-
-
-def cap_fps(src, info, dst):
-    """Re-encode `src` (`info` is probe(src)) to MAX_FPS at `dst` (they may be
-    the same path). The
-    renderers drop the surplus frames anyway, so carrying them only buys
-    every later pass (bar-colour sample, loudnorm, the render's own decode +
-    grade) twice the work. Audio leaves as AAC -- see ensure_aac."""
-    print("  fps     : %.3f -> %d (re-encoded once, at intake)"
-          % (info["fps"], MAX_FPS))
-    # crf 16: this copy becomes the master every reel is cut from, so it is
-    # encoded well above the crf 18 equivalent the reels are delivered at.
-    acodec = ["-c:a", "copy"] if info["audio"] == "aac" else \
-        ["-c:a", "aac", "-b:a", "192k"]
-    tmp = dst + ".part.mp4"
-    rc = subprocess.run([ffmpeg(), "-hide_banner", "-nostats", "-loglevel",
-                         "error", "-y", "-i", src, "-r", str(MAX_FPS),
-                         "-c:v", "libx264", "-preset", "medium", "-crf", "16",
-                         "-pix_fmt", "yuv420p"] + acodec
-                        + ["-movflags", "+faststart", tmp]).returncode
-    if rc != 0 or not usable(tmp):
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise SystemExit("could not re-encode %s to %dfps" % (src, MAX_FPS))
-    os.replace(tmp, dst)
 
 
 def describe(info):
@@ -229,8 +217,8 @@ FORMAT = ("bv*[height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/"
           "b[height<=1080]/bv*+ba/b")
 # Resolution outranks frame rate, then the smallest-surplus rate wins. A hard
 # [fps<=30] filter instead settled for 720p30 on aqz-KE-bpKQ, whose 1080p
-# exists only at 60 (measured 2026-09); a 60fps download is capped by cap_fps.
-SORT = "res:1080,fps:%d" % MAX_FPS
+# exists only at 60 (measured 2026-09); generate.trim_media caps the cut.
+SORT = "res:1080,fps:%d" % generate.FPS
 
 # Player-client ladder. The bot check ("Sign in to confirm you're not a bot")
 # fires per exit IP AND per player client at the player API, before any bytes
@@ -376,10 +364,7 @@ def _fetch_media(info, meta, dst, srt, none, proxy, timestamps, vid):
             os.remove(dst)
             raise RuntimeError("download landed at %s but %dp was offered "
                                "-- not accepted" % (describe(media), want))
-        if media["fps"] > MAX_FPS:
-            cap_fps(dst, media, dst)
-            media = probe(dst)
-        elif ensure_aac(dst, media):
+        if ensure_aac(dst, media):
             media = probe(dst)
         print("  video   : %s  %s"
               % (os.path.relpath(dst, ROOT), describe(media)))
@@ -433,31 +418,38 @@ def link(src, dst):
 
 
 def fetch_local(path, out_dir):
-    """Link the file in place (`link`). A source ABOVE MAX_FPS is re-encoded
-    down to it instead (cap_fps), and a non-AAC .mp4 gets an AAC copy
-    (ensure_aac -- the deadlock is an MP4-container one, so other containers
-    are linked as-is). The user's own file is never touched."""
+    """Link the file in place (`link`). A non-AAC .mp4 gets an AAC copy
+    instead (ensure_aac -- the deadlock is an MP4-container one, so other
+    containers are linked as-is), and a container outside SOURCE_NAMES
+    (.mts, .ts, .avi, .flv, .3gp) a Matroska one, above generate.FPS only
+    (to_mkv). The user's own file is never touched."""
     src = os.path.abspath(path)
     if not os.path.isfile(src):
         raise SystemExit("not a file: %s" % src)
     info = probe(src)
-    fps = info["fps"]
     ext = os.path.splitext(src)[1].lower()
     fix_audio = ext in (".mp4", ".m4v") and info["audio"] not in ("aac", "")
-    if fps > MAX_FPS or fix_audio or ext == ".m4v":
+    if fix_audio or ext == ".m4v":
         ext = ".mp4"
-    dst = os.path.join(out_dir, "source" + ext)
-    if os.path.basename(dst) not in generate.SOURCE_NAMES:
+    names = generate.SOURCE_NAMES
+    remux = "source" + ext not in names and info["fps"] > generate.FPS
+    if remux:
+        ext = ".mkv"
+    if "source" + ext not in names:
         raise SystemExit("%s: unsupported extension; use one of %s"
-                         % (src, " ".join(n[6:] for n in generate.SOURCE_NAMES)))
-    if os.path.islink(dst) or os.path.exists(dst):
-        print("  video   : %s  %s  (already present, untouched)"
-              % (os.path.relpath(dst, ROOT), describe(probe(dst))))
-        return
-    if fps > MAX_FPS:
-        cap_fps(src, info, dst)
-    elif fix_audio:
+                         % (src, " ".join(n[6:] for n in names)))
+    dst = os.path.join(out_dir, "source" + ext)
+    # The stages read the first name present, so an earlier one hides `dst`.
+    for name in names[:names.index("source" + ext) + 1]:
+        have = os.path.join(out_dir, name)
+        if os.path.lexists(have):
+            print("  video   : %s  %s  (already present, untouched)"
+                  % (os.path.relpath(have, ROOT), describe(probe(have))))
+            return
+    if fix_audio:
         ensure_aac(src, info, dst)
+    elif remux:
+        to_mkv(src, info, dst)
     else:
         how = link(src, dst)
         print("  video   : %s -> %s  %s  (%s)"

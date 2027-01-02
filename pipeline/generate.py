@@ -114,6 +114,8 @@ SOURCE_NAMES = tuple("source" + e for e in (".mp4", ".mkv", ".webm", ".mov",
 # outside /tmp so the macOS sweep does not re-bill the cut. Safe to delete.
 TRIM_CACHE = os.path.join(ROOT, "tools", "cache", "trim")
 
+FPS = 30    # every reel's frame rate, and the most trim_media's cut carries
+
 ARABIC_FONT_NAMES = ("uthmanic_hafs", "thuluth")     # render_text.ARABIC_FONTS
 ENGLISH_FONT_NAMES = ("albertus", "gentium")         # render_text.ENGLISH_FONTS
 
@@ -354,17 +356,29 @@ def part_file(path):
 
 # ---------- media ----------------------------------------------------------
 
+def shown_size(v):
+    """An ffprobe video stream's (width, height) as ffmpeg decodes it: with a
+    phone's rotation applied. (0, 0) for no stream."""
+    w, h = v.get("width", 0), v.get("height", 0)
+    turned = any(d.get("rotation", 0) % 180 == 90
+                 for d in v.get("side_data_list", []))
+    return (h, w) if turned else (w, h)
+
+
 def get_video_info(path):
-    """Frame size + duration. An audio-only input has no video stream, so
-    width/height come back 0 and run_config refuses it: every style renders
-    over footage."""
+    """Frame size (`shown_size`), average frame rate, chroma siting and
+    duration. An audio-only input has no video stream, so width/height come
+    back 0 and run_config refuses it: every style renders over footage."""
     out = run([FFPROBE, "-v", "error", "-select_streams", "v:0",
-               "-show_entries", "stream=width,height",
+               "-show_entries", "stream=width,height,avg_frame_rate,"
+               "chroma_location:stream_side_data=rotation",
                "-show_entries", "format=duration", "-of", "json", path]).stdout
     data = json.loads(out)
-    streams = data.get("streams") or []
-    return {"width": int(streams[0]["width"]) if streams else 0,
-            "height": int(streams[0]["height"]) if streams else 0,
+    v = (data.get("streams") or [{}])[0]
+    w, h = shown_size(v)
+    num, den = map(int, v.get("avg_frame_rate", "0/0").split("/"))
+    return {"width": w, "height": h, "fps": num / den if den else 0.0,
+            "chroma": v.get("chroma_location", "unspecified"),
             "duration": float(data.get("format", {}).get("duration", 0))}
 
 
@@ -394,6 +408,11 @@ def trim_media(path, start, end, thumb=False):
     timing (26.19s against the audio's 26.14s on hujurat-4-5), and it sets
     the last card's end, so an audio-only cut would print a different block.
 
+    A source above FPS is cut at FPS, both ways alike: the graphs drop the
+    surplus, so carrying it buys only encode and decode. The `fps` filter
+    picks each frame by its time, as the graphs do; `-r` runs a 60fps cut's
+    picture 50ms late against its audio (ffmpeg 9.1).
+
     Both cuts are cached under TRIM_CACHE and the cached path is returned:
     the encode is deterministic, so a re-render or a re-check
     of a reel whose window has not moved copies nothing and encodes nothing.
@@ -406,15 +425,19 @@ def trim_media(path, start, end, thumb=False):
     if end is not None:
         cmd += ["-to", "%.3f" % end]
     cmd += ["-i", src, "-c:v", "libx264", "-pix_fmt", "yuv420p"]
-    cmd += (["-vf", "scale=32:-2", "-preset", "ultrafast"] if thumb
-            else ["-preset", "veryfast", "-crf", "10"])
-    # render_gpu reads left siting only. Both sides are named: before 9.1,
-    # ffmpeg's scale ignores the frame's own.
-    loc = run([FFPROBE, "-v", "error", "-select_streams", "v:0",
-               "-show_entries", "stream=chroma_location", "-of", "csv=p=0",
-               src]).stdout.strip()
-    if not thumb and loc not in ("left", "unspecified", ""):
-        cmd += ["-vf", "scale=in_chroma_loc=%s:out_chroma_loc=left" % loc]
+    info = get_video_info(src)
+    vf = ["fps=%d" % FPS] if info["fps"] > FPS else []
+    if thumb:
+        cmd += ["-vf", ",".join(vf + ["scale=32:-2"]), "-preset", "ultrafast"]
+    else:
+        cmd += ["-preset", "veryfast", "-crf", "10"]
+        # render_gpu reads left siting only. Both sides are named: before 9.1,
+        # ffmpeg's scale ignores the frame's own.
+        if info["chroma"] not in ("left", "unspecified"):
+            vf.append("scale=in_chroma_loc=%s:out_chroma_loc=left"
+                      % info["chroma"])
+        if vf:
+            cmd += ["-vf", ",".join(vf)]
     cmd += ["-c:a", "aac", "-b:a", "192k"]
     key = [(p, os.stat(p).st_size, os.stat(p).st_mtime_ns)
            for p in (src, shutil.which(FFMPEG) or FFMPEG)] + cmd
