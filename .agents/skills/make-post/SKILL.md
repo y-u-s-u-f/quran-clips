@@ -52,6 +52,8 @@ groups:
 #   verse_numbers, y_offset, signature_offset, signature_scale,
 #   arabic_font, english_font, arabic_scale, english_scale, text_width_frac,
 #   english_caps, vignette, backing, dim, caption_transition, caption_lead,
+#   surah_header (vertical only; true = the surah's calligraphic title near
+#   the top, picked from the span), surah_header_offset (px: + lower / - higher),
 #   bar_color, grade, fx
 ```
 

@@ -209,6 +209,9 @@ DEFAULTS = {
                                  # block hangs just below it; omit and the
                                  # block is centred on the frame instead.
 
+    "surah_header": False,       # vertical only: the surah's title near the top
+    "surah_header_offset": 0,    # px, + lower / - higher
+
     # bars style only ----------------------------------------------------
     "bar_color": None,           # "#RRGGBB"; default: derived from the footage
     "grade": None,               # eq= overrides for the picture grade, e.g.
@@ -283,6 +286,8 @@ an error rather than a silent no-op.
     nudge:                          # per-caption timing fix, applied LAST
       - {group: 3, start: -1.8}     # keys: group (0-based card), start, end
 
+    # vertical only: surah_header (true = the surah's calligraphic title near
+    #   the top), surah_header_offset (px: + lower / - higher)
     # vertical + horizontal: arabic_font (uthmanic_hafs | thuluth),
     #   english_font (albertus | gentium), arabic_scale, english_scale
     #   (multipliers on the house 72pt Arabic / 33pt English caps),
@@ -1127,6 +1132,15 @@ def check_shapes(cfg, path):
         bad("bar_color must be \"#RRGGBB\", not %r" % cfg["bar_color"])
     if not isinstance(cfg["backing"], bool):
         bad("backing must be true or false, not %r" % (cfg["backing"],))
+    if not isinstance(cfg["surah_header"], bool):
+        bad("surah_header must be true or false, not %r"
+            % (cfg["surah_header"],))
+    if not _num(cfg["surah_header_offset"]):
+        bad("surah_header_offset must be px, not %r"
+            % (cfg["surah_header_offset"],))
+    for key in ("surah_header", "surah_header_offset"):
+        if cfg[key] and cfg["style"] != "vertical":
+            bad("%s is for vertical, not %s" % (key, cfg["style"]))
     if not (_num(cfg["caption_transition"]) and cfg["caption_transition"] > 0):
         bad("caption_transition must be seconds > 0, not %r"
             % (cfg["caption_transition"],))
@@ -1361,7 +1375,7 @@ def run_config(config_path, output_override=None, vertical=False,
         print("      --verify-only: stopping before the render")
         return result
 
-    plan = {"cfg": cfg, "src": source, "info": info,
+    plan = {"cfg": cfg, "src": source, "info": info, "surah": surah,
             "arabic": arabic, "english": english,
             "tmp": tmp, "out": cfg["output"], "portrait": vertical,
             "meta": output_meta(surah, a0, a1, cfg["reciter"])}

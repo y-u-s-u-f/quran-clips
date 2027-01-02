@@ -147,6 +147,11 @@ SIGNATURE_SIZE_FRAC = 0.026
 SIGNATURE_Y_FRAC = 0.945
 SIGNATURE_ALPHA = 0.87
 
+# The font draws one whole title per "surahNNN" ligature. The title sits partly
+# in the platforms' top UI band (~12%) by the owner's choice.
+HEADER = {"font": os.path.join(FONT_DIR, "surah-name-v2.ttf"),
+          "w_frac": 0.46, "top_frac": 0.09}
+
 # Tajweed ANNOTATION marks (reading aids, neither letters nor harakat) that
 # these fonts cannot mark-attach -- U+06DF SMALL HIGH ROUNDED ZERO comes out as
 # a stray U+25CC dotted ring, U+06ED SMALL LOW MEEM as a floating symbol --
@@ -592,6 +597,25 @@ def grade_plate(lay, W, H, vignette, backing, dim, tmp):
     return path
 
 
+def surah_header(surah, W, H, offset):
+    """-> the surah's title and its shadow on a full canvas."""
+    text = "surah%03d" % surah
+    font = truetype(HEADER["font"], W // 2)
+    title = Image.new("RGBA", font.getbbox(text)[2:], (255, 255, 255, 0))
+    ImageDraw.Draw(title).text((0, 0), text, font=font, fill="white")
+    title = title.crop(title.getbbox())      # the font's box adds bearings
+    w = round(W * HEADER["w_frac"])
+    title = title.resize((w, round(title.height * w / title.width)),
+                         Image.LANCZOS)
+    top = int(H * HEADER["top_frac"]) + int(offset)
+    if not 0 <= top <= H - title.height:
+        raise SystemExit("surah_header_offset %s puts the title off the frame"
+                         % offset)
+    ink = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ink.alpha_composite(title, ((W - w) // 2, top))
+    return with_shadow(ink)
+
+
 def signature_card(text, font_path, W, H, tmp, offset, k, scale):
     """`offset` moves the line vertically only (+ lower / - higher); the
     signature is ALWAYS horizontally centered -- no x knob on purpose.
@@ -789,6 +813,12 @@ def render(plan):
 
     grade_png = grade_plate(lay, W, H, cfg["vignette"], cfg["backing"],
                             cfg["dim"], tmp)
+    if cfg["surah_header"]:
+        # still for the whole reel, so it costs the graph no input of its own
+        plate = Image.open(grade_png)
+        plate.alpha_composite(surah_header(plan["surah"], W, H,
+                                           cfg["surah_header_offset"]))
+        plate.save(grade_png)
     sig = (signature_card(cfg["signature"],
                           ENGLISH_FONTS[cfg["english_font"]]["path"], W, H,
                           tmp, cfg["signature_offset"], geo["k"],

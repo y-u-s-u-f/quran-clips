@@ -64,6 +64,15 @@ class CaptionChecks(unittest.TestCase):
                                                             sched[1:]):
                 self.assertLessEqual(t_out + d_out, t_in + 1e-9, lead)
 
+    def test_surah_header_offset(self):
+        def box(offset):
+            return RT.surah_header(59, 1080, 1920, offset).getbbox()
+        x0, y0, x1, y1 = box(0)
+        self.assertEqual(box(40), (x0, y0 + 40, x1, y1 + 40))
+        for offset in (-400, 1900):
+            with self.assertRaisesRegex(SystemExit, "off the frame"):
+                box(offset)
+
 
 if __name__ == "__main__":
     unittest.main()
