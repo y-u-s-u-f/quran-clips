@@ -173,7 +173,7 @@ DEFAULTS = {
     "arabic_font": "uthmanic_hafs",   # uthmanic_hafs | thuluth
     "english_font": "albertus",       # albertus | gentium
     "arabic_scale": 1.0,         # x the house nominal 72pt
-    "english_scale": 1.0,        # x the house 33pt caps
+    "english_scale": 1.4,        # x the 33pt base (46pt on a 1920 canvas)
     "text_width_frac": None,     # override the ink-width cap the fitted point
                                  # size is solved against, as a fraction of
                                  # canvas width. The house caps (0.51 Arabic /
@@ -290,7 +290,7 @@ an error rather than a silent no-op.
     #   the top), surah_header_offset (px: + lower / - higher)
     # vertical + horizontal: arabic_font (uthmanic_hafs | thuluth),
     #   english_font (albertus | gentium), arabic_scale, english_scale
-    #   (multipliers on the house 72pt Arabic / 33pt English caps),
+    #   (multipliers on the 72pt Arabic / 33pt English bases),
     #   text_width_frac (raises the ink-width cap the fitted size is solved
     #   against, so a *_scale is not silently clipped by it),
     #   english_caps (true = ALL-CAPS, the reference reels' setting),
