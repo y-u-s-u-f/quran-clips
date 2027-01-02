@@ -34,6 +34,9 @@ class ConfigChecks(unittest.TestCase):
             path = pathlib.Path(tmp) / "zzreva-keys.yaml"
             for raw, msg in (
                     ("backing: 'false'\n", "backing must be true or false"),
+                    ("surah_header: 59\n", "surah_header must be true or"),
+                    ("style: bars\nsurah_header: true\n",
+                     "surah_header is for vertical"),
                     ("caption_lead: .inf\n", "caption_lead must be"),
                     ("signature_scale: 0\n", "signature_scale must be"),
                     (rec, "recitation needs groups"),

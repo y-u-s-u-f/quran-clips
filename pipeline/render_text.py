@@ -147,6 +147,12 @@ SIGNATURE_SIZE_FRAC = 0.026
 SIGNATURE_Y_FRAC = 0.945
 SIGNATURE_ALPHA = 0.87
 
+# The surah's title: ink width of the short side, top of the height. It sits
+# partly in the platforms' top UI band (~12%) by the owner's choice.
+# The font draws one whole title per "surahNNN" ligature.
+HEADER = {"font": os.path.join(FONT_DIR, "surah-name-v2.ttf"),
+          "color": (255, 255, 255), "w_frac": 0.46, "top_frac": 0.09}
+
 # Tajweed ANNOTATION marks (reading aids, neither letters nor harakat) that
 # these fonts cannot mark-attach -- U+06DF SMALL HIGH ROUNDED ZERO comes out as
 # a stray U+25CC dotted ring, U+06ED SMALL LOW MEEM as a floating symbol --
@@ -592,6 +598,26 @@ def grade_plate(lay, W, H, vignette, backing, dim, tmp):
     return path
 
 
+def surah_header(plate_path, surah, W, H):
+    """The surah's title, drawn into the grade plate: it is still for the whole
+    reel and sits over the grade, so the graph needs no input of its own."""
+    text, short = "surah%03d" % surah, min(W, H)
+    font = truetype(HEADER["font"], short // 2)
+    x0, y0, x1, y1 = font.getbbox(text)
+    title = Image.new("RGBA", (x1 - x0, y1 - y0), HEADER["color"] + (0,))
+    ImageDraw.Draw(title).text((-x0, -y0), text, font=font,
+                               fill=HEADER["color"] + (255,))
+    title = title.crop(title.getbbox())      # the font's box adds bearings
+    w = round(short * HEADER["w_frac"])
+    title = title.resize((w, round(title.height * w / title.width)),
+                         Image.LANCZOS)
+    ink = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ink.alpha_composite(title, ((W - w) // 2, int(H * HEADER["top_frac"])))
+    plate = Image.open(plate_path)
+    plate.alpha_composite(with_shadow(ink, short / 1080))
+    plate.save(plate_path)
+
+
 def signature_card(text, font_path, W, H, tmp, offset, k, scale):
     """`offset` moves the line vertically only (+ lower / - higher); the
     signature is ALWAYS horizontally centered -- no x knob on purpose.
@@ -789,6 +815,8 @@ def render(plan):
 
     grade_png = grade_plate(lay, W, H, cfg["vignette"], cfg["backing"],
                             cfg["dim"], tmp)
+    if cfg["surah_header"]:
+        surah_header(grade_png, plan["surah"], W, H)
     sig = (signature_card(cfg["signature"],
                           ENGLISH_FONTS[cfg["english_font"]]["path"], W, H,
                           tmp, cfg["signature_offset"], geo["k"],

@@ -34,3 +34,5 @@ Each stage re-runs itself under the venv it needs. It renders on macOS (Metal), 
 - `OPTIMIZATIONS.md` — render cost; `docs/asr-and-alignment.md` — why these models; `todo.md` — the open list.
 
 Media and renders stay local; only configs are committed. Nothing here redistributes anyone's footage beyond the short demo clips above.
+
+The `surah_header` titles are drawn with [Surah name font v2](https://qul.tarteel.ai/resources/font/455) from Tarteel's Quranic Universal Library, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
