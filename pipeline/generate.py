@@ -101,6 +101,22 @@ def use_venv(name):
     os.execv(py, [py] + sys.argv)
 
 
+def cached_model(find, model, files):
+    """The folder where `find` (the hub library's own lookup) already has hub
+    id `model`, else `model`. A loader given a folder sends no request; given
+    an id it asks the hub on every run, and waits on a hub that never answers.
+
+    A download cut short leaves a folder too, so it must hold all of `files`
+    (globs). Self-contained: transcribe.py's snippets carry this source."""
+    from pathlib import Path
+    try:
+        path = Path(find(model, local_files_only=True))
+    except (OSError, ValueError):  # not cached, incomplete, or a local path
+        return model
+    return str(path) if all(any(p.exists() for p in path.glob(f))
+                            for f in files) else model
+
+
 # The one resolution every render-side script uses: the renderers, fx.py,
 # publish.py and letterbox.py all import these rather than read QC_* again.
 FFMPEG = envvar("QC_FFMPEG", "ffmpeg")

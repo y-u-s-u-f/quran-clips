@@ -28,6 +28,7 @@ RAQM build that shapes Arabic (generate.py's), and the process boundary is
 what keeps those dependency sets apart.
 """
 import argparse
+import inspect
 import json
 import os
 import platform
@@ -51,13 +52,16 @@ MODULES = {"mlx": "mlx_whisper", "faster": "faster_whisper"}
 # Each snippet prints nothing and writes the contract dict to argv[2]. Kept as
 # source strings (not importable modules) so they run under an interpreter
 # that cannot import this package at all.
+_CACHED_MODEL = inspect.getsource(generate.cached_model)
 _SNIPPETS = {
-    "mlx": r"""
+    "mlx": _CACHED_MODEL + r"""
 import json, sys
 import mlx_whisper
+from huggingface_hub import snapshot_download
 wav, out, model = sys.argv[1], sys.argv[2], sys.argv[3]
+path = cached_model(snapshot_download, model, ["config.json", "weights.*"])
 r = mlx_whisper.transcribe(
-    wav, path_or_hf_repo=model, language="ar", word_timestamps=True,
+    wav, path_or_hf_repo=path, language="ar", word_timestamps=True,
     condition_on_previous_text=False, temperature=0.0, verbose=None)
 words = []
 for seg in r.get("segments", []):
@@ -73,11 +77,13 @@ json.dump({"words": words, "backend": "mlx", "model": model,
     # faster-whisper returns a generator; word timings only exist with
     # word_timestamps=True. beam_size 1 + temperature 0 keeps it as close to
     # the mlx path's greedy decode as the two runtimes allow.
-    "faster": r"""
+    "faster": _CACHED_MODEL + r"""
 import json, sys
-from faster_whisper import WhisperModel
+from faster_whisper import WhisperModel, download_model
 wav, out, model = sys.argv[1], sys.argv[2], sys.argv[3]
-m = WhisperModel(model, device="auto", compute_type="default")
+path = cached_model(download_model, model, [
+    "config.json", "model.bin", "tokenizer.json", "vocabulary.*"])
+m = WhisperModel(path, device="auto", compute_type="default")
 segs, _ = m.transcribe(
     wav, language="ar", word_timestamps=True, beam_size=1,
     condition_on_previous_text=False, temperature=0.0)

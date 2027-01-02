@@ -92,6 +92,8 @@ import generate  # noqa: E402
 import quran  # noqa: E402
 
 MODEL = "MahmoudAshraf/mms-300m-1130-forced-aligner"
+MODEL_FILES = ["config.json", "model.safetensors", "special_tokens_map.json",
+               "tokenizer_config.json", "vocab.json"]
 LANGUAGE = "ara"           # ISO 639-3; the mushaf is always Arabic
 
 # A reel opens ON the recitation. Dead air at the head is where viewers
@@ -351,8 +353,12 @@ def aligner():
     every config in one invocation shares them."""
     import torch
     from ctc_forced_aligner import load_alignment_model
+    from huggingface_hub import snapshot_download
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    return load_alignment_model(device, MODEL, dtype=torch.float32)
+    path = generate.cached_model(
+        functools.partial(snapshot_download, allow_patterns=MODEL_FILES),
+        MODEL, MODEL_FILES)
+    return load_alignment_model(device, path, dtype=torch.float32)
 
 
 @functools.lru_cache(maxsize=1)
