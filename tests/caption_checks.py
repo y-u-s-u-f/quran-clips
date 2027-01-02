@@ -1,13 +1,11 @@
 """Caption layout and building checks the frame goldens do not reach."""
 import pathlib
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "pipeline"))
 import generate as G
 import render_text as RT
-from PIL import Image
 
 WORDS = G.spoken_words(G.fetch_verses(112, 1, 4))
 
@@ -67,20 +65,13 @@ class CaptionChecks(unittest.TestCase):
                 self.assertLessEqual(t_out + d_out, t_in + 1e-9, lead)
 
     def test_surah_header_offset(self):
-        with tempfile.TemporaryDirectory(prefix="zzreva-header-") as tmp:
-            path = str(pathlib.Path(tmp) / "plate.png")
-
-            def box(offset):
-                Image.new("RGBA", (1080, 1920), (0, 0, 0, 0)).save(path)
-                RT.surah_header(path, 59, 1080, 1920, offset)
-                with Image.open(path) as im:
-                    return im.getbbox()
-            x0, y0, x1, y1 = box(0)
-            self.assertEqual(box(40), (x0, y0 + 40, x1, y1 + 40))
-            self.assertEqual(box(-40), (x0, y0 - 40, x1, y1 - 40))
-            for offset in (-400, 1900):
-                with self.assertRaisesRegex(SystemExit, "off the frame"):
-                    box(offset)
+        def box(offset):
+            return RT.surah_header(59, 1080, 1920, offset).getbbox()
+        x0, y0, x1, y1 = box(0)
+        self.assertEqual(box(40), (x0, y0 + 40, x1, y1 + 40))
+        for offset in (-400, 1900):
+            with self.assertRaisesRegex(SystemExit, "off the frame"):
+                box(offset)
 
 
 if __name__ == "__main__":

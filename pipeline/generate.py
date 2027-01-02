@@ -209,8 +209,7 @@ DEFAULTS = {
                                  # block hangs just below it; omit and the
                                  # block is centred on the frame instead.
 
-    "surah_header": False,       # vertical only: the calligraphic title of
-                                 # the reel's surah, centred near the top
+    "surah_header": False,       # vertical only: the surah's title near the top
     "surah_header_offset": 0,    # px, + lower / - higher
 
     # bars style only ----------------------------------------------------
@@ -287,9 +286,8 @@ an error rather than a silent no-op.
     nudge:                          # per-caption timing fix, applied LAST
       - {group: 3, start: -1.8}     # keys: group (0-based card), start, end
 
-    # vertical only: surah_header (true = the calligraphic title of the
-    #   reel's surah, centred near the top; the surah is the span's, named or
-    #   auto-detected), surah_header_offset (px: + lower / - higher)
+    # vertical only: surah_header (true = the surah's calligraphic title near
+    #   the top), surah_header_offset (px: + lower / - higher)
     # vertical + horizontal: arabic_font (uthmanic_hafs | thuluth),
     #   english_font (albertus | gentium), arabic_scale, english_scale
     #   (multipliers on the house 72pt Arabic / 33pt English caps),
